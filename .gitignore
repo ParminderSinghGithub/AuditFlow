@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Local Runtime Data & Artifacts
+data/
+*.db
+*.db-shm
+*.db-wal
+*.pdf
+*.aux
+*.log
+*.out
+*.toc
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
