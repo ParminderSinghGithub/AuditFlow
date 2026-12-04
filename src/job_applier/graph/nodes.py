@@ -1,0 +1,253 @@
+"""LangGraph nodes for JD research, LaTeX tailoring, verification, and HITL approval."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.types import interrupt
+from pydantic import BaseModel, Field
+
+from job_applier.config.llm import get_chat_model
+from job_applier.config.settings import get_settings
+from job_applier.graph.state import ApplicationState, TailoringResult
+from job_applier.latex.compiler import compile_and_verify
+from job_applier.latex.parser import load_skills_whitelist, parse_projects_tex
+from job_applier.latex.renderer import prepare_build_dir
+from job_applier.memory.db import Database
+from job_applier.observability.tracer import trace_node
+
+
+class JDBriefOutput(BaseModel):
+    """Structured analysis of the target role and company."""
+
+    role_category: str = Field(description="e.g., AI/ML Engineer, Applied AI, Backend, Full-Stack")
+    must_have_skills: list[str] = Field(description="Core technical skills required by the JD")
+    nice_to_have_skills: list[str] = Field(description="Secondary or bonus skills mentioned")
+    key_themes: list[str] = Field(description="3-5 core engineering/product themes to highlight")
+
+
+class TailorSelectionOutput(BaseModel):
+    """Structured selection of 3 projects and a single-line skills.tex."""
+
+    selected_project_ids: list[str] = Field(
+        min_length=3,
+        max_length=3,
+        description="Exactly 3 project IDs ordered from most relevant to least relevant.",
+    )
+    selection_rationale: str = Field(description="Concise reason why these 3 projects fit the JD.")
+    skills_tex_line: str = Field(
+        description=(
+            "A single-line LaTeX skills string (no newlines, no duplicates, no generic filler). "
+            "Every skill MUST come from the provided allowed-skills whitelist."
+        )
+    )
+
+
+async def research_company_and_jd(state: ApplicationState, db: Database | None = None) -> dict[str, Any]:
+    """Analyze the JD and company to extract key themes and required skills."""
+    settings = get_settings()
+    job = state["job"]
+
+    async with trace_node("research_company_and_jd", state["thread_id"], db=db) as span:
+        llm = get_chat_model(temperature=0.1).with_structured_output(
+            JDBriefOutput, include_raw=True
+        )
+        messages = [
+            SystemMessage(
+                content=(
+                    "You are an expert technical recruiter and staff engineer. "
+                    "Extract only factual requirements from the job description."
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"Company: {job['company']}\n"
+                    f"Title: {job['title']}\n"
+                    f"JD:\n{job['jd_text']}"
+                )
+            ),
+        ]
+        result = await llm.ainvoke(messages)
+        span.record_llm_response(result["raw"], model=settings.llm_model)
+        parsed: JDBriefOutput = result["parsed"]
+
+    return {
+        "company_brief": parsed.model_dump(),
+        "traces": [span.to_dict()],
+    }
+
+
+async def tailor_resume(state: ApplicationState, db: Database | None = None) -> dict[str, Any]:
+    """Select the optimal 3 projects and generate a single-line skills.tex."""
+    settings = get_settings()
+    master_dir = settings.master_latex_dir
+    projects = parse_projects_tex(master_dir / "projects.tex")
+    whitelist = load_skills_whitelist(master_dir / "skills_whitelist.txt")
+
+    prev_tailoring = state.get("tailoring")
+    retry_count = (prev_tailoring["retry_count"] + 1) if prev_tailoring else 0
+    prior_errors = prev_tailoring["guardrail_errors"] if prev_tailoring else []
+    feedback = state.get("hitl_feedback")
+
+    project_catalog = "\n".join(
+        f"- ID: {p.project_id} | Title: {p.title}\n  LaTeX: {p.raw_latex[:400]}"
+        for p in projects
+    )
+    whitelist_str = ", ".join(sorted(whitelist)) if whitelist else "(No whitelist file found; use only skills present in master projects)"
+
+    retry_notes = ""
+    if prior_errors:
+        retry_notes += f"\nPREVIOUS GUARDRAIL ERRORS TO FIX:\n- " + "\n- ".join(prior_errors)
+    if feedback:
+        retry_notes += f"\nHUMAN REVIEWER FEEDBACK:\n{feedback}"
+
+    async with trace_node("tailor_resume", state["thread_id"], db=db) as span:
+        llm = get_chat_model(temperature=0.1).with_structured_output(
+            TailorSelectionOutput, include_raw=True
+        )
+        messages = [
+            SystemMessage(
+                content=(
+                    "You tailor a LaTeX resume with ZERO fabrication.\n"
+                    "Rules:\n"
+                    "1. Pick EXACTLY 3 project IDs from the provided catalog.\n"
+                    "2. Write skills_tex_line as ONE single line of LaTeX (no line breaks).\n"
+                    "3. Zero duplicate skills, zero generic soft-skill filler, zero fabricated skills.\n"
+                    "4. Every skill in skills_tex_line MUST be in the allowed whitelist."
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"Job Brief:\n{json.dumps(state['company_brief'], indent=2)}\n\n"
+                    f"Project Catalog:\n{project_catalog}\n\n"
+                    f"Allowed Skills Whitelist:\n{whitelist_str}\n"
+                    f"{retry_notes}"
+                )
+            ),
+        ]
+        result = await llm.ainvoke(messages)
+        span.record_llm_response(result["raw"], model=settings.llm_model)
+        parsed: TailorSelectionOutput = result["parsed"]
+
+    tailoring: TailoringResult = {
+        "selected_project_ids": parsed.selected_project_ids,
+        "selection_rationale": parsed.selection_rationale,
+        "skills_tex_line": parsed.skills_tex_line.replace("\n", " ").strip(),
+        "tex_build_dir": str(settings.data_dir / "builds" / state["job"]["job_id"]),
+        "pdf_path": "",
+        "extracted_pdf_text": "",
+        "guardrail_passed": False,
+        "guardrail_errors": [],
+        "retry_count": retry_count,
+    }
+    return {
+        "tailoring": tailoring,
+        "hitl_feedback": None,
+        "traces": [span.to_dict()],
+    }
+
+
+async def compile_and_verify_node(
+    state: ApplicationState,
+    db: Database | None = None,
+    main_tex_name: str = "main.tex",
+) -> dict[str, Any]:
+    """Render tailored LaTeX, run pdflatex, and execute pypdf zero-fabrication checks."""
+    settings = get_settings()
+    master_dir = settings.master_latex_dir
+    tailoring = dict(state["tailoring"] or {})
+
+    async with trace_node("compile_and_verify", state["thread_id"], db=db) as span:
+        all_projects = {p.project_id: p for p in parse_projects_tex(master_dir / "projects.tex")}
+        whitelist = load_skills_whitelist(master_dir / "skills_whitelist.txt")
+
+        selected_ids = tailoring.get("selected_project_ids", [])
+        selected_blocks = [all_projects[pid] for pid in selected_ids if pid in all_projects]
+
+        if len(selected_blocks) != 3:
+            tailoring["guardrail_passed"] = False
+            tailoring["guardrail_errors"] = [
+                f"Invalid project IDs selected: {selected_ids}. Available: {list(all_projects.keys())}"
+            ]
+        else:
+            build_dir = Path(tailoring["tex_build_dir"])
+            prepare_build_dir(
+                master_dir=master_dir,
+                build_dir=build_dir,
+                selected_projects=selected_blocks,
+                skills_line=tailoring["skills_tex_line"],
+            )
+            res = compile_and_verify(
+                build_dir=build_dir,
+                main_tex_name=main_tex_name,
+                selected_projects=selected_blocks,
+                skills_line=tailoring["skills_tex_line"],
+                whitelist=whitelist,
+                pdflatex_bin=settings.pdflatex_bin,
+            )
+            tailoring["pdf_path"] = str(res.pdf_path) if res.pdf_path else ""
+            tailoring["extracted_pdf_text"] = res.extracted_text
+            tailoring["guardrail_passed"] = res.guardrail_passed
+            tailoring["guardrail_errors"] = res.errors
+
+    if db is not None:
+        await db.upsert_application(
+            app_id=state["app_id"],
+            job_id=state["job"]["job_id"],
+            thread_id=state["thread_id"],
+            selected_projects=tailoring.get("selected_project_ids"),
+            skills_tex=tailoring.get("skills_tex_line"),
+            pdf_path=tailoring.get("pdf_path"),
+            guardrail_passed=bool(tailoring.get("guardrail_passed")),
+        )
+
+    status = "awaiting_approval" if tailoring["guardrail_passed"] else "guardrail_failed"
+    return {
+        "tailoring": tailoring,
+        "status": status,
+        "traces": [span.to_dict()],
+    }
+
+
+async def hitl_approval_gate(state: ApplicationState) -> dict[str, Any]:
+    """Pause execution at a LangGraph interrupt() for 1-click human verification."""
+    tailoring = state["tailoring"] or {}
+    payload = {
+        "thread_id": state["thread_id"],
+        "company": state["job"]["company"],
+        "title": state["job"]["title"],
+        "apply_url": state["job"]["apply_url"],
+        "selected_project_ids": tailoring.get("selected_project_ids", []),
+        "skills_tex_line": tailoring.get("skills_tex_line", ""),
+        "pdf_path": tailoring.get("pdf_path", ""),
+        "guardrail_passed": tailoring.get("guardrail_passed", False),
+        "guardrail_errors": tailoring.get("guardrail_errors", []),
+    }
+    decision_payload = interrupt(payload)
+    decision = decision_payload.get("decision", "rejected")
+    feedback = decision_payload.get("feedback")
+    return {
+        "hitl_decision": decision,
+        "hitl_feedback": feedback,
+    }
+
+
+async def finalize_application(state: ApplicationState, db: Database | None = None) -> dict[str, Any]:
+    """Persist the human decision to SQLite and mark the thread complete."""
+    decision = state.get("hitl_decision") or "rejected"
+    final_status = "approved" if decision == "approved" else "rejected"
+
+    if db is not None:
+        await db.upsert_application(
+            app_id=state["app_id"],
+            job_id=state["job"]["job_id"],
+            thread_id=state["thread_id"],
+            guardrail_passed=bool((state.get("tailoring") or {}).get("guardrail_passed")),
+            hitl_decision=decision,
+            hitl_feedback=state.get("hitl_feedback"),
+        )
+
+    return {"status": final_status}
