@@ -44,6 +44,17 @@ class NodeTrace(TypedDict):
     latency_ms: int
 
 
+class PrefillResult(TypedDict):
+    """Output of grounded form/email drafting and Playwright pre-fill."""
+
+    status: Literal["ready_for_review", "blocked_login", "blocked_captcha", "manual_email", "error"]
+    drafted_answers: dict[str, str]
+    drafted_email_subject: str | None
+    drafted_email_body: str | None
+    screenshot_path: str | None
+    note: str
+
+
 class ApplicationState(TypedDict):
     """Main LangGraph state for a single job application thread."""
 
@@ -52,6 +63,7 @@ class ApplicationState(TypedDict):
     job: JobRecord
     company_brief: dict[str, Any]
     tailoring: TailoringResult | None
+    prefill: PrefillResult | None
     hitl_decision: Literal["approved", "rejected", "edit_requested"] | None
     hitl_feedback: str | None
     traces: Annotated[list[NodeTrace], add]

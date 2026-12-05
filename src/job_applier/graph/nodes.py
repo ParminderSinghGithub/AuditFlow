@@ -10,13 +10,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from job_applier.browser.session import prefill_application_form
 from job_applier.config.llm import get_chat_model
 from job_applier.config.settings import get_settings
-from job_applier.graph.state import ApplicationState, TailoringResult
+from job_applier.graph.state import ApplicationState, PrefillResult, TailoringResult
 from job_applier.latex.compiler import compile_and_verify
 from job_applier.latex.parser import load_skills_whitelist, parse_projects_tex
 from job_applier.latex.renderer import prepare_build_dir
 from job_applier.memory.db import Database
+from job_applier.memory.qa_store import QAMemoryStore
 from job_applier.observability.tracer import trace_node
 
 
@@ -227,6 +229,105 @@ async def compile_and_verify_node(
         "status": status,
         "traces": [span.to_dict()],
     }
+
+
+class DraftApplicationOutput(BaseModel):
+    """Grounded form answers and optional direct-application email."""
+
+    form_answers: dict[str, str] = Field(
+        description="Standard fields (e.g., why_company, project_highlight, availability) grounded in memory."
+    )
+    email_subject: str | None = Field(default=None, description="Only if routing_type is direct_email.")
+    email_body: str | None = Field(default=None, description="Only if routing_type is direct_email.")
+
+
+async def draft_answers_and_email(
+    state: ApplicationState,
+    db: Database | None = None,
+) -> dict[str, Any]:
+    """Draft grounded form answers or direct email using QAMemoryStore."""
+    settings = get_settings()
+    job = state["job"]
+    tailoring = state.get("tailoring") or {}
+
+    memory_hits: list[dict[str, Any]] = []
+    if db is not None:
+        store = QAMemoryStore(db)
+        memory_hits = store.search(f"{job['company']} {job['title']} {job['jd_text'][:200]}", limit=6)
+
+    async with trace_node("draft_answers_and_email", state["thread_id"], db=db) as span:
+        llm = get_chat_model(temperature=0.1).with_structured_output(
+            DraftApplicationOutput, include_raw=True
+        )
+        messages = [
+            SystemMessage(
+                content=(
+                    "Draft concise, grounded application answers using ONLY the candidate's verified "
+                    "projects, resume text, and Q&A memory. Never invent metrics, dates, or credentials."
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"Company: {job['company']} | Title: {job['title']} | Routing: {job['routing_type']}\n"
+                    f"Selected Projects: {tailoring.get('selected_project_ids', [])}\n"
+                    f"Past Q&A Memory:\n{json.dumps(memory_hits, indent=2)}\n\n"
+                    f"Resume Extract:\n{(tailoring.get('extracted_pdf_text') or '')[:1500]}"
+                )
+            ),
+        ]
+        result = await llm.ainvoke(messages)
+        span.record_llm_response(result["raw"], model=settings.llm_model)
+        parsed: DraftApplicationOutput = result["parsed"]
+
+    prefill: PrefillResult = {
+        "status": "manual_email" if job["routing_type"] == "direct_email" else "ready_for_review",
+        "drafted_answers": parsed.form_answers,
+        "drafted_email_subject": parsed.email_subject,
+        "drafted_email_body": parsed.email_body,
+        "screenshot_path": None,
+        "note": "Drafted grounded answers.",
+    }
+    return {"prefill": prefill, "traces": [span.to_dict()]}
+
+
+async def playwright_prefill_node(
+    state: ApplicationState,
+    db: Database | None = None,
+) -> dict[str, Any]:
+    """Pre-fill ATS/Google Form via Playwright and capture screenshot (never clicks Submit)."""
+    settings = get_settings()
+    job = state["job"]
+    tailoring = state.get("tailoring") or {}
+    prefill = dict(state.get("prefill") or {})
+
+    async with trace_node("playwright_prefill", state["thread_id"], db=db) as span:
+        if job["routing_type"] == "direct_email":
+            prefill["status"] = "manual_email"
+            prefill["note"] = "Direct email application; ready for 1-click approval."
+        else:
+            pdf_path = Path(tailoring.get("pdf_path") or "")
+            screenshot_path = settings.data_dir / "screenshots" / f"{job['job_id']}.png"
+            outcome = await prefill_application_form(
+                apply_url=job["apply_url"],
+                answers=prefill.get("drafted_answers", {}),
+                pdf_path=pdf_path,
+                screenshot_path=screenshot_path,
+                headless=True,
+            )
+            prefill["status"] = outcome.status
+            prefill["screenshot_path"] = outcome.screenshot_path
+            prefill["note"] = outcome.note
+
+    if db is not None:
+        await db.upsert_application(
+            app_id=state["app_id"],
+            job_id=job["job_id"],
+            thread_id=state["thread_id"],
+            form_answers=prefill.get("drafted_answers"),
+            guardrail_passed=bool(tailoring.get("guardrail_passed")),
+        )
+
+    return {"prefill": prefill, "traces": [span.to_dict()]}
 
 
 async def hitl_approval_gate(state: ApplicationState) -> dict[str, Any]:

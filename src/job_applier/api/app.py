@@ -105,6 +105,7 @@ async def start_application(req: StartApplicationRequest) -> dict[str, Any]:
         "job": job_record,  # type: ignore[typeddict-item]
         "company_brief": {},
         "tailoring": None,
+        "prefill": None,
         "hitl_decision": None,
         "hitl_feedback": None,
         "traces": [],
@@ -144,6 +145,20 @@ async def get_pdf(thread_id: str):
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF file missing on disk.")
     return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+@app.get("/applications/{thread_id}/screenshot")
+async def get_screenshot(thread_id: str):
+    """Serve the Playwright pre-fill screenshot for a given thread."""
+    assert _db is not None
+    apps = await _db.list_pending_applications()
+    match = next((a for a in apps if a["thread_id"] == thread_id), None)
+    if not match:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    shot = get_settings().data_dir / "screenshots" / f"{match['job_id']}.png"
+    if not shot.exists():
+        raise HTTPException(status_code=404, detail="Screenshot not found.")
+    return FileResponse(shot, media_type="image/png", filename=shot.name)
 
 
 @app.get("/", response_class=HTMLResponse)

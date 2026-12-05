@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from job_applier.memory.db import Database, compute_job_hash
+from job_applier.memory.qa_store import QAMemoryStore
 from job_applier.observability.tracer import estimate_cost_usd, trace_node
 
 
@@ -43,3 +44,22 @@ def test_db_and_tracer(tmp_path: Path) -> None:
         )
 
     asyncio.run(_run())
+
+
+def test_qa_memory_fts_search(tmp_path: Path) -> None:
+    db = Database(tmp_path / "qa.db")
+    asyncio.run(db.init())
+    store = QAMemoryStore(db)
+    store.add_qa(
+        "What is your graduation year and degree?",
+        "B.Tech in Computer Science & Engineering, RGIPT, Class of 2026.",
+        category="education",
+    )
+    store.add_qa(
+        "Are you authorized to work in India?",
+        "Yes, Indian citizen requiring no sponsorship.",
+        category="work_auth",
+    )
+    hits = store.search("graduation degree RGIPT")
+    assert len(hits) == 1
+    assert "RGIPT" in hits[0]["answer_text"]
