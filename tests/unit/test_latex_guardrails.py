@@ -6,6 +6,31 @@ from job_applier.latex.parser import load_skills_whitelist, parse_projects_tex
 from job_applier.latex.renderer import validate_skills_line
 
 
+def test_parse_swap_projects_including_commented(tmp_path: Path) -> None:
+    tex = """
+\\section{Projects}
+\\resumeSubHeadingListStart
+
+% % ---- SpectralReader (SWAP: Production RAG / GenAI) ----
+% \\resumeProjectHeading
+% {\\textbf{SpectralReader} $|$ GitHub}{}
+
+% ---- PaymentFlow (SWAP: Agentic AI / Backend) ----
+\\resumeProjectHeading
+{\\textbf{PaymentFlow} $|$ GitHub}{}
+
+\\resumeSubHeadingListEnd
+"""
+    p = tmp_path / "projects.tex"
+    p.write_text(tex, encoding="utf-8")
+
+    blocks = parse_projects_tex(p)
+    assert [b.project_id for b in blocks] == ["spectralreader", "paymentflow"]
+    assert blocks[0].tags == "Production RAG / GenAI"
+    assert "\\resumeProjectHeading" in blocks[0].raw_latex
+    assert not blocks[0].raw_latex.startswith("%")
+
+
 def test_parse_projects_with_markers(tmp_path: Path) -> None:
     tex = """
 % PROJECT_ID: agent_rag

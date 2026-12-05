@@ -38,11 +38,14 @@ class TailorSelectionOutput(BaseModel):
         description="Exactly 3 project IDs ordered from most relevant to least relevant.",
     )
     selection_rationale: str = Field(description="Concise reason why these 3 projects fit the JD.")
-    skills_tex_line: str = Field(
+    skills_categories: list[str] = Field(
+        min_length=3,
+        max_length=6,
         description=(
-            "A single-line LaTeX skills string (no newlines, no duplicates, no generic filler). "
-            "Every skill MUST come from the provided allowed-skills whitelist."
-        )
+            "List of 4-5 single-line LaTeX skill category lines matching the template format, e.g. "
+            r'"\textbf{Languages}{: Python, C++, SQL}"'
+            ". Zero duplicates, zero generic filler, zero fabricated skills."
+        ),
     )
 
 
@@ -84,7 +87,10 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
     """Select the optimal 3 projects and generate a single-line skills.tex."""
     settings = get_settings()
     master_dir = settings.master_latex_dir
-    projects = parse_projects_tex(master_dir / "projects.tex")
+    projects_file = master_dir / "src" / "projects.tex"
+    if not projects_file.exists():
+        projects_file = master_dir / "projects.tex"
+    projects = parse_projects_tex(projects_file)
     whitelist = load_skills_whitelist(master_dir / "skills_whitelist.txt")
 
     prev_tailoring = state.get("tailoring")
@@ -93,7 +99,7 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
     feedback = state.get("hitl_feedback")
 
     project_catalog = "\n".join(
-        f"- ID: {p.project_id} | Title: {p.title}\n  LaTeX: {p.raw_latex[:400]}"
+        f"- ID: {p.project_id} | Title: {p.title} | Tags: {p.tags}\n  LaTeX: {p.raw_latex[:400]}"
         for p in projects
     )
     whitelist_str = ", ".join(sorted(whitelist)) if whitelist else "(No whitelist file found; use only skills present in master projects)"
@@ -114,9 +120,11 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
                     "You tailor a LaTeX resume with ZERO fabrication.\n"
                     "Rules:\n"
                     "1. Pick EXACTLY 3 project IDs from the provided catalog.\n"
-                    "2. Write skills_tex_line as ONE single line of LaTeX (no line breaks).\n"
-                    "3. Zero duplicate skills, zero generic soft-skill filler, zero fabricated skills.\n"
-                    "4. Every skill in skills_tex_line MUST be in the allowed whitelist."
+                    "2. Write 4-5 single-line skill categories in skills_categories, each formatted as "
+                    r'"\textbf{Category}{: Skill1, Skill2, ...}"'
+                    ".\n"
+                    "3. Zero duplicate skills across categories, zero generic soft-skill filler, zero fabricated skills.\n"
+                    "4. Every skill MUST be in the allowed whitelist."
                 )
             ),
             HumanMessage(
@@ -132,10 +140,11 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
         span.record_llm_response(result["raw"], model=settings.llm_model)
         parsed: TailorSelectionOutput = result["parsed"]
 
+    skills_lines = [line.replace("\n", " ").strip() for line in parsed.skills_categories]
     tailoring: TailoringResult = {
         "selected_project_ids": parsed.selected_project_ids,
         "selection_rationale": parsed.selection_rationale,
-        "skills_tex_line": parsed.skills_tex_line.replace("\n", " ").strip(),
+        "skills_tex_line": "\n".join(skills_lines),
         "tex_build_dir": str(settings.data_dir / "builds" / state["job"]["job_id"]),
         "pdf_path": "",
         "extracted_pdf_text": "",
@@ -153,7 +162,7 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
 async def compile_and_verify_node(
     state: ApplicationState,
     db: Database | None = None,
-    main_tex_name: str = "main.tex",
+    main_tex_name: str = "resume.tex",
 ) -> dict[str, Any]:
     """Render tailored LaTeX, run pdflatex, and execute pypdf zero-fabrication checks."""
     settings = get_settings()
@@ -161,11 +170,19 @@ async def compile_and_verify_node(
     tailoring = dict(state["tailoring"] or {})
 
     async with trace_node("compile_and_verify", state["thread_id"], db=db) as span:
-        all_projects = {p.project_id: p for p in parse_projects_tex(master_dir / "projects.tex")}
+        projects_file = master_dir / "src" / "projects.tex"
+        if not projects_file.exists():
+            projects_file = master_dir / "projects.tex"
+        all_projects = {p.project_id: p for p in parse_projects_tex(projects_file)}
         whitelist = load_skills_whitelist(master_dir / "skills_whitelist.txt")
 
         selected_ids = tailoring.get("selected_project_ids", [])
         selected_blocks = [all_projects[pid] for pid in selected_ids if pid in all_projects]
+        skills_categories = [
+            line.strip()
+            for line in (tailoring.get("skills_tex_line") or "").splitlines()
+            if line.strip()
+        ]
 
         if len(selected_blocks) != 3:
             tailoring["guardrail_passed"] = False
@@ -178,13 +195,13 @@ async def compile_and_verify_node(
                 master_dir=master_dir,
                 build_dir=build_dir,
                 selected_projects=selected_blocks,
-                skills_line=tailoring["skills_tex_line"],
+                skills_categories=skills_categories,
             )
             res = compile_and_verify(
                 build_dir=build_dir,
                 main_tex_name=main_tex_name,
                 selected_projects=selected_blocks,
-                skills_line=tailoring["skills_tex_line"],
+                skills_categories=skills_categories,
                 whitelist=whitelist,
                 pdflatex_bin=settings.pdflatex_bin,
             )

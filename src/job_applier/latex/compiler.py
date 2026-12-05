@@ -9,7 +9,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from job_applier.latex.parser import ProjectBlock
-from job_applier.latex.renderer import validate_skills_line
+from job_applier.latex.renderer import validate_skills_block
 
 
 @dataclass
@@ -27,12 +27,12 @@ def compile_and_verify(
     build_dir: Path,
     main_tex_name: str,
     selected_projects: list[ProjectBlock],
-    skills_line: str,
+    skills_categories: list[str],
     whitelist: set[str] | None = None,
     pdflatex_bin: str = "pdflatex",
 ) -> CompileGuardrailResult:
     """Run pdflatex and verify 1-page limit, project presence, and zero skill fabrication."""
-    errors = validate_skills_line(skills_line, whitelist=whitelist)
+    errors = validate_skills_block(skills_categories, whitelist=whitelist)
     main_tex = build_dir / main_tex_name
     if not main_tex.exists():
         errors.append(f"Master template not found: {main_tex}")
