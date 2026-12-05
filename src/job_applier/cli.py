@@ -8,6 +8,7 @@ import typer
 import uvicorn
 
 from job_applier.config.settings import get_settings, set_secret
+from job_applier.latex.parser import build_whitelist_from_master
 from job_applier.memory.db import Database
 
 app = typer.Typer(help="Job Applier HITL Agent CLI")
@@ -29,6 +30,16 @@ def set_api_secret(
     """Store an API key or token in the OS keyring."""
     set_secret(name, value)
     typer.echo(f"Stored '{name}' securely in OS keyring.")
+
+
+@app.command()
+def build_whitelist() -> None:
+    """Generate data/master_latex/skills_whitelist.txt from master LaTeX files."""
+    settings = get_settings()
+    skills = build_whitelist_from_master(settings.master_latex_dir)
+    out_path = settings.master_latex_dir / "skills_whitelist.txt"
+    out_path.write_text("\n".join(skills) + "\n", encoding="utf-8")
+    typer.echo(f"Wrote {len(skills)} verified skills to {out_path}")
 
 
 @app.command()

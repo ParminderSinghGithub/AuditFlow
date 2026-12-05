@@ -129,3 +129,34 @@ def load_skills_whitelist(whitelist_path: Path) -> set[str]:
         for line in whitelist_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     }
+
+
+def build_whitelist_from_master(master_dir: Path) -> list[str]:
+    """Extract canonical allowed skills from master src/skills.tex and src/projects.tex."""
+    found: dict[str, str] = {}
+
+    skills_tex = master_dir / "src" / "skills.tex"
+    if skills_tex.exists():
+        for raw_line in skills_tex.read_text(encoding="utf-8").splitlines():
+            line = raw_line.lstrip("% ").strip()
+            if not line.startswith(r"\textbf{") or ":" not in line:
+                continue
+            _, rhs = line.split(":", 1)
+            cleaned = re.sub(r"\\[A-Za-z]+\*?\{([^}]*)\}", r"\1", rhs)
+            cleaned = re.sub(r"\\[A-Za-z]+\*?", " ", cleaned)
+            for tok in re.split(r"[,|•;]", cleaned):
+                tok = tok.strip(" .:;{}|\\")
+                if tok:
+                    found.setdefault(tok.lower(), tok)
+
+    projects_tex = master_dir / "src" / "projects.tex"
+    if projects_tex.exists():
+        for block in parse_projects_tex(projects_tex):
+            m = re.search(r"\\resumeItem\{([^}]+)\}", block.raw_latex)
+            if m:
+                for tok in re.split(r"[,|•;]", m.group(1)):
+                    tok = tok.strip(" .:;{}|\\")
+                    if tok and len(tok) < 40:
+                        found.setdefault(tok.lower(), tok)
+
+    return sorted(found.values(), key=str.lower)
