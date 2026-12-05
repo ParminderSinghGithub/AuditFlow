@@ -1,0 +1,41 @@
+"""Typer CLI for managing secrets, database, and HITL review server."""
+
+from __future__ import annotations
+
+import asyncio
+
+import typer
+import uvicorn
+
+from job_applier.config.settings import get_settings, set_secret
+from job_applier.memory.db import Database
+
+app = typer.Typer(help="Job Applier HITL Agent CLI")
+
+
+@app.command()
+def init_db() -> None:
+    """Initialize SQLite tables and FTS5 Q&A memory index."""
+    settings = get_settings()
+    asyncio.run(Database(settings.database_path).init())
+    typer.echo(f"Initialized database at {settings.database_path}")
+
+
+@app.command()
+def set_api_secret(
+    name: str = typer.Argument(..., help="Secret name, e.g. GEMINI_API_KEY"),
+    value: str = typer.Option(..., prompt=True, hide_input=True, help="Secret value"),
+) -> None:
+    """Store an API key or token in the OS keyring."""
+    set_secret(name, value)
+    typer.echo(f"Stored '{name}' securely in OS keyring.")
+
+
+@app.command()
+def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """Launch the FastAPI 1-click HITL review server."""
+    uvicorn.run("job_applier.api.app:app", host=host, port=port, reload=False)
+
+
+if __name__ == "__main__":
+    app()

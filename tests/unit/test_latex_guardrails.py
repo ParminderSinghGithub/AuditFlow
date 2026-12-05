@@ -1,0 +1,40 @@
+"""Unit tests for LaTeX parser and zero-fabrication skills guardrails."""
+
+from pathlib import Path
+
+from job_applier.latex.parser import load_skills_whitelist, parse_projects_tex
+from job_applier.latex.renderer import validate_skills_line
+
+
+def test_parse_projects_with_markers(tmp_path: Path) -> None:
+    tex = """
+% PROJECT_ID: agent_rag
+\\resumeProjectHeading{\\textbf{Agentic RAG}}{2025}
+
+% PROJECT_ID: distributed_kv
+\\resumeProjectHeading{\\textbf{Distributed KV Store}}{2024}
+"""
+    p = tmp_path / "projects.tex"
+    p.write_text(tex, encoding="utf-8")
+
+    blocks = parse_projects_tex(p)
+    assert [b.project_id for b in blocks] == ["agent_rag", "distributed_kv"]
+    assert "Agentic RAG" in blocks[0].title
+
+
+def test_validate_skills_line_zero_fabrication(tmp_path: Path) -> None:
+    wl_path = tmp_path / "skills_whitelist.txt"
+    wl_path.write_text("Python\nLangGraph\nFastAPI\nSQLite\n", encoding="utf-8")
+    whitelist = load_skills_whitelist(wl_path)
+
+    valid_line = r"\textbf{Stack}: Python, LangGraph, FastAPI, SQLite"
+    assert validate_skills_line(valid_line, whitelist=whitelist) == []
+
+    # Rejects multiline
+    assert any("single line" in e for e in validate_skills_line("Python,\nFastAPI", whitelist))
+    # Rejects duplicates
+    assert any("Duplicate" in e for e in validate_skills_line("Python, FastAPI, python", whitelist))
+    # Rejects generic filler
+    assert any("Generic filler" in e for e in validate_skills_line("Python, Teamwork", whitelist))
+    # Rejects fabricated skill not in whitelist
+    assert any("Unverified/fabricated" in e for e in validate_skills_line("Python, Rust", whitelist))

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
-
-import aiosqlite
 
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
@@ -122,18 +123,29 @@ class Database:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
 
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _init_sync(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.executescript(SCHEMA_SQL)
+
     async def init(self) -> None:
         """Initialize all tables and FTS5 triggers."""
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.executescript(SCHEMA_SQL)
-            await db.commit()
+        self._init_sync()
 
-    async def upsert_job(self, job: dict[str, Any]) -> str:
-        """Insert or update a job record; returns the job ID."""
+    def _upsert_job_sync(self, job: dict[str, Any]) -> str:
         canonical_hash = compute_job_hash(job["company"], job["title"], job["apply_url"])
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
+        with self._connect() as db:
+            db.execute(
                 """
                 INSERT INTO jobs (id, canonical_hash, source, company, title, raw_url, apply_url, routing_type, jd_text, status)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -155,25 +167,28 @@ class Database:
                     job.get("status", "new"),
                 ),
             )
-            await db.commit()
+            db.commit()
         return job["job_id"]
 
-    async def upsert_application(
+    async def upsert_job(self, job: dict[str, Any]) -> str:
+        """Insert or update a job record; returns the job ID."""
+        return self._upsert_job_sync(job)
+
+    def _upsert_application_sync(
         self,
         app_id: str,
         job_id: str,
         thread_id: str,
-        selected_projects: list[str] | None = None,
-        skills_tex: str | None = None,
-        pdf_path: str | None = None,
-        guardrail_passed: bool = False,
-        form_answers: dict[str, str] | None = None,
-        hitl_decision: str | None = None,
-        hitl_feedback: str | None = None,
+        selected_projects: list[str] | None,
+        skills_tex: str | None,
+        pdf_path: str | None,
+        guardrail_passed: bool,
+        form_answers: dict[str, str] | None,
+        hitl_decision: str | None,
+        hitl_feedback: str | None,
     ) -> None:
-        """Create or update an application record linked to a LangGraph thread."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
+        with self._connect() as db:
+            db.execute(
                 """
                 INSERT INTO applications (
                     id, job_id, thread_id, selected_projects_json, skills_tex,
@@ -201,9 +216,36 @@ class Database:
                     hitl_feedback,
                 ),
             )
-            await db.commit()
+            db.commit()
 
-    async def record_node_trace(
+    async def upsert_application(
+        self,
+        app_id: str,
+        job_id: str,
+        thread_id: str,
+        selected_projects: list[str] | None = None,
+        skills_tex: str | None = None,
+        pdf_path: str | None = None,
+        guardrail_passed: bool = False,
+        form_answers: dict[str, str] | None = None,
+        hitl_decision: str | None = None,
+        hitl_feedback: str | None = None,
+    ) -> None:
+        """Create or update an application record linked to a LangGraph thread."""
+        self._upsert_application_sync(
+            app_id,
+            job_id,
+            thread_id,
+            selected_projects,
+            skills_tex,
+            pdf_path,
+            guardrail_passed,
+            form_answers,
+            hitl_decision,
+            hitl_feedback,
+        )
+
+    def _record_node_trace_sync(
         self,
         trace_id: str,
         thread_id: str,
@@ -213,11 +255,10 @@ class Database:
         output_tokens: int,
         cost_usd: float,
         latency_ms: int,
-        status: str = "ok",
+        status: str,
     ) -> None:
-        """Persist per-node execution metrics."""
-        async with aiosqlite.connect(self.db_path) as db:
-            await db.execute(
+        with self._connect() as db:
+            db.execute(
                 """
                 INSERT INTO node_traces (
                     trace_id, thread_id, node_name, model,
@@ -236,28 +277,52 @@ class Database:
                     status,
                 ),
             )
-            await db.commit()
+            db.commit()
 
-    async def list_pending_applications(self) -> list[dict[str, Any]]:
-        """List applications awaiting HITL review or recently processed."""
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            async with db.execute(
+    async def record_node_trace(
+        self,
+        trace_id: str,
+        thread_id: str,
+        node_name: str,
+        model: str | None,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        latency_ms: int,
+        status: str = "ok",
+    ) -> None:
+        """Persist per-node execution metrics."""
+        self._record_node_trace_sync(
+            trace_id,
+            thread_id,
+            node_name,
+            model,
+            input_tokens,
+            output_tokens,
+            cost_usd,
+            latency_ms,
+            status,
+        )
+
+    def _list_pending_applications_sync(self) -> list[dict[str, Any]]:
+        with self._connect() as db:
+            rows = db.execute(
                 """
                 SELECT a.*, j.company, j.title, j.apply_url, j.routing_type, j.status AS job_status
                 FROM applications a
                 JOIN jobs j ON a.job_id = j.id
                 ORDER BY a.created_at DESC
                 """
-            ) as cursor:
-                rows = await cursor.fetchall()
-                return [dict(r) for r in rows]
+            ).fetchall()
+            return [dict(r) for r in rows]
 
-    async def get_thread_trace_summary(self, thread_id: str) -> dict[str, Any]:
-        """Aggregate token usage, cost, and latency for a given LangGraph thread."""
-        async with aiosqlite.connect(self.db_path) as db:
-            db.row_factory = aiosqlite.Row
-            async with db.execute(
+    async def list_pending_applications(self) -> list[dict[str, Any]]:
+        """List applications awaiting HITL review or recently processed."""
+        return self._list_pending_applications_sync()
+
+    def _get_thread_trace_summary_sync(self, thread_id: str) -> dict[str, Any]:
+        with self._connect() as db:
+            row = db.execute(
                 """
                 SELECT
                     COUNT(*) AS node_calls,
@@ -269,6 +334,9 @@ class Database:
                 WHERE thread_id = ?
                 """,
                 (thread_id,),
-            ) as cursor:
-                row = await cursor.fetchone()
-                return dict(row) if row else {}
+            ).fetchone()
+            return dict(row) if row else {}
+
+    async def get_thread_trace_summary(self, thread_id: str) -> dict[str, Any]:
+        """Aggregate token usage, cost, and latency for a given LangGraph thread."""
+        return self._get_thread_trace_summary_sync(thread_id)

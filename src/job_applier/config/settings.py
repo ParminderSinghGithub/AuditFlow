@@ -74,7 +74,7 @@ def get_secret(name: str, default: str = "") -> str:
         kr_val = keyring.get_password(KEYRING_SERVICE, name)
         if kr_val:
             return kr_val
-    except Exception:
+    except keyring.errors.KeyringError:
         # Headless or CI environments may not have a keyring backend.
         pass
 

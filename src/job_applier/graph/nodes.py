@@ -100,7 +100,7 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
 
     retry_notes = ""
     if prior_errors:
-        retry_notes += f"\nPREVIOUS GUARDRAIL ERRORS TO FIX:\n- " + "\n- ".join(prior_errors)
+        retry_notes += "\nPREVIOUS GUARDRAIL ERRORS TO FIX:\n- " + "\n- ".join(prior_errors)
     if feedback:
         retry_notes += f"\nHUMAN REVIEWER FEEDBACK:\n{feedback}"
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any
 
 # Approximate USD per 1M tokens (input, output) for local cost telemetry.
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {

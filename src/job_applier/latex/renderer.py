@@ -38,18 +38,17 @@ def validate_skills_line(
     # Extract individual skill tokens from LaTeX line (strip commands like \textbf{...}:)
     cleaned = re.sub(r"\\[A-Za-z]+\*?\{([^}]*)\}", r"\1", skills_line)
     cleaned = re.sub(r"\\[A-Za-z]+\*?", " ", cleaned)
+    # Strip category prefixes such as "Languages:" or "Stack:"
+    cleaned = re.sub(r"(?:^|[;|•])\s*[A-Za-z0-9 &/\-]+:\s*", " ", cleaned)
     tokens = [
         tok.strip(" .:;{}|")
-        for tok in re.split(r"[,|•/]", cleaned)
+        for tok in re.split(r"[,|•/;]", cleaned)
         if tok.strip(" .:;{}|")
     ]
 
     seen: set[str] = set()
     for tok in tokens:
         norm = tok.lower()
-        # Skip category labels like "Languages" or "Frameworks" if followed by colon in original
-        if f"{tok}:" in skills_line or f"{tok}}}" in skills_line and ":" in skills_line:
-            continue
         if norm in seen:
             errors.append(f"Duplicate skill detected: '{tok}'.")
         seen.add(norm)

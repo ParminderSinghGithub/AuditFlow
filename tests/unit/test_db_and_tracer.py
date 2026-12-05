@@ -1,0 +1,45 @@
+"""Unit tests for SQLite DB, FTS5 schema, and node tracer."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from job_applier.memory.db import Database, compute_job_hash
+from job_applier.observability.tracer import estimate_cost_usd, trace_node
+
+
+def test_db_and_tracer(tmp_path: Path) -> None:
+    async def _run() -> None:
+        db = Database(tmp_path / "test.db")
+        await db.init()
+
+        job = {
+            "job_id": "job_1",
+            "source": "manual",
+            "company": "Acme AI",
+            "title": "AI Engineer",
+            "raw_url": "https://acme.ai/jobs/1",
+            "apply_url": "https://acme.ai/jobs/1",
+            "routing_type": "official_ats",
+            "jd_text": "Build LangGraph agents.",
+        }
+        await db.upsert_job(job)
+
+        async with trace_node("tailor_resume", "thread_1", db=db) as span:
+            span.model = "gemini-2.5-flash"
+            span.input_tokens = 1000
+            span.output_tokens = 200
+
+        summary = await db.get_thread_trace_summary("thread_1")
+        assert summary["node_calls"] == 1
+        assert summary["total_input_tokens"] == 1000
+        assert summary["total_output_tokens"] == 200
+        assert summary["total_cost_usd"] == pytest.approx(
+            estimate_cost_usd("gemini-2.5-flash", 1000, 200)
+        )
+        assert compute_job_hash("Acme AI ", " ai engineer", "https://acme.ai/jobs/1") == compute_job_hash(
+            "acme ai", "AI Engineer", "https://acme.ai/jobs/1"
+        )
+
+    asyncio.run(_run())

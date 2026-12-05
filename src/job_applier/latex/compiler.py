@@ -51,6 +51,7 @@ def compile_and_verify(
             capture_output=True,
             text=True,
             timeout=45,
+            check=False,
         )
     except FileNotFoundError:
         errors.append(f"pdflatex binary not found: '{pdflatex_bin}'.")
