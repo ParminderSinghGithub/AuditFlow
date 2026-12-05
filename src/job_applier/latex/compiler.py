@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,15 @@ def compile_and_verify(
         errors.append(f"Master template not found: {main_tex}")
         return CompileGuardrailResult(None, "", 0, False, errors)
 
+    env = os.environ.copy()
+    pdflatex_parent = str(Path(pdflatex_bin).parent)
+    path_parts = [
+        p for p in env.get("PATH", "").split(os.pathsep) if p and Path(p).is_dir()
+    ]
+    if pdflatex_parent and Path(pdflatex_parent).is_dir() and pdflatex_parent not in path_parts:
+        path_parts.insert(0, pdflatex_parent)
+    env["PATH"] = os.pathsep.join(path_parts)
+
     cmd = [
         pdflatex_bin,
         "-interaction=nonstopmode",
@@ -48,9 +58,10 @@ def compile_and_verify(
         proc = subprocess.run(
             cmd,
             cwd=build_dir,
+            env=env,
             capture_output=True,
             text=True,
-            timeout=45,
+            timeout=90,
             check=False,
         )
     except FileNotFoundError:
