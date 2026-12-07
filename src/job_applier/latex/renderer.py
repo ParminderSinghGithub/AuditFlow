@@ -5,8 +5,29 @@ from __future__ import annotations
 import re
 import shutil
 from pathlib import Path
+from typing import Literal
 
 from job_applier.latex.parser import ProjectBlock
+
+AchievementVariant = Literal["unvibecode", "jee_advanced"]
+
+_NASA_ACHIEVEMENT = (
+    r"\resumeItem{\textbf{NASA Space Apps Challenge 2025 – Global Nominee:} "
+    r"Built \textbf{WeatherScope}, selected among 1,290+ Global Nominees from 11,500+ submissions worldwide. | "
+    r"\href{https://github.com/ParminderSinghGithub/WeatherScope-CloudCommanders}{Github}}"
+)
+_GATE_ACHIEVEMENT = (
+    r"\resumeItem{\textbf{GATE 2026 (Data Science \& Artificial Intelligence):} "
+    r"Secured All India Rank (AIR) 348.}"
+)
+_UNVIBECODE_ACHIEVEMENT = (
+    r"\resumeItem{\textbf{UnvibeCode Engineering Challenge 2026 – Top 100 Merit Recognition:} "
+    r"Secured \textbf{Overall Rank 63} in Cohort 3 for technical investigation and open-source feedback.}"
+)
+_JEE_ACHIEVEMENT = (
+    r"\resumeItem{\textbf{JEE Advanced 2022:} "
+    r"Qualified India's national-level engineering entrance examination.}"
+)
 
 BANNED_FILLER_SKILLS = {
     "problem solving",
@@ -108,13 +129,28 @@ def render_projects_tex(selected_projects: list[ProjectBlock]) -> str:
     )
 
 
+def render_achievements_tex(variant: AchievementVariant = "unvibecode") -> str:
+    """Render src/achievements.tex keeping NASA & GATE fixed and switching UnvibeCode vs JEE Advanced."""
+    third = _UNVIBECODE_ACHIEVEMENT if variant == "unvibecode" else _JEE_ACHIEVEMENT
+    return (
+        "%-----------ACHIEVEMENTS-----------%\n"
+        "\\section{Achievements}\n\n"
+        "\\resumeItemListStart\n\n"
+        f"{_NASA_ACHIEVEMENT}\n"
+        f"{third}\n"
+        f"{_GATE_ACHIEVEMENT}\n\n"
+        "\\resumeItemListEnd\n"
+    )
+
+
 def prepare_build_dir(
     master_dir: Path,
     build_dir: Path,
     selected_projects: list[ProjectBlock],
     skills_categories: list[str],
+    achievement_variant: AchievementVariant = "unvibecode",
 ) -> Path:
-    """Copy master LaTeX project to build_dir and write tailored src/projects.tex & src/skills.tex."""
+    """Copy master LaTeX project to build_dir and write tailored projects.tex, skills.tex & achievements.tex."""
     if len(selected_projects) != 3:
         raise ValueError(f"Expected exactly 3 selected projects, got {len(selected_projects)}.")
 
@@ -126,4 +162,7 @@ def prepare_build_dir(
     src_dir.mkdir(parents=True, exist_ok=True)
     (src_dir / "projects.tex").write_text(render_projects_tex(selected_projects), encoding="utf-8")
     (src_dir / "skills.tex").write_text(render_skills_tex(skills_categories), encoding="utf-8")
+    (src_dir / "achievements.tex").write_text(
+        render_achievements_tex(achievement_variant), encoding="utf-8"
+    )
     return build_dir

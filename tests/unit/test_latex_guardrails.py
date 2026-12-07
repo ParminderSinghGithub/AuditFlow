@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from job_applier.latex.parser import load_skills_whitelist, parse_projects_tex
-from job_applier.latex.renderer import validate_skills_line
+from job_applier.latex.renderer import render_achievements_tex, validate_skills_line
 
 
 def test_parse_swap_projects_including_commented(tmp_path: Path) -> None:
@@ -63,3 +63,17 @@ def test_validate_skills_line_zero_fabrication(tmp_path: Path) -> None:
     assert any("Generic filler" in e for e in validate_skills_line("Python, Teamwork", whitelist))
     # Rejects fabricated skill not in whitelist
     assert any("Unverified/fabricated" in e for e in validate_skills_line("Python, Rust", whitelist))
+
+
+def test_render_achievements_switch() -> None:
+    unvibe = render_achievements_tex("unvibecode")
+    assert "NASA Space Apps Challenge 2025" in unvibe
+    assert "GATE 2026" in unvibe
+    assert "UnvibeCode Engineering Challenge 2026" in unvibe
+    assert "JEE Advanced 2022" not in unvibe
+
+    jee = render_achievements_tex("jee_advanced")
+    assert "NASA Space Apps Challenge 2025" in jee
+    assert "GATE 2026" in jee
+    assert "JEE Advanced 2022" in jee
+    assert "UnvibeCode Engineering Challenge 2026" not in jee

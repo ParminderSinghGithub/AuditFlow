@@ -6,7 +6,7 @@ import json
 import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
@@ -31,15 +31,30 @@ class JDBriefOutput(BaseModel):
     must_have_skills: list[str] = Field(description="Core technical skills required by the JD")
     nice_to_have_skills: list[str] = Field(description="Secondary or bonus skills mentioned")
     key_themes: list[str] = Field(description="3-5 core engineering/product themes to highlight")
+    requires_task: bool = Field(
+        default=False,
+        description="True if the posting asks for a take-home assignment, GitHub repo, or open-source PR.",
+    )
+    task_summary: str | None = Field(
+        default=None,
+        description="Short summary of the required assignment/repo/PR if requires_task is True.",
+    )
 
 
 class TailorSelectionOutput(BaseModel):
-    """Structured selection of 3 projects and a single-line skills.tex."""
+    """Structured selection of 3 projects, achievement variant, and skills.tex."""
 
     selected_project_ids: list[str] = Field(
         min_length=3,
         max_length=3,
         description="Exactly 3 project IDs ordered from most relevant to least relevant.",
+    )
+    achievement_variant: Literal["unvibecode", "jee_advanced"] = Field(
+        default="unvibecode",
+        description=(
+            "Choose 'unvibecode' for startups, AI labs, or open-source-focused teams; "
+            "choose 'jee_advanced' for traditional MNCs, large enterprises, or quant firms."
+        ),
     )
     selection_rationale: str = Field(description="Concise reason why these 3 projects fit the JD.")
     skills_categories: list[str] = Field(
@@ -51,6 +66,19 @@ class TailorSelectionOutput(BaseModel):
             ". Zero duplicates, zero generic filler, zero fabricated skills."
         ),
     )
+
+
+_TASK_PATTERNS = (
+    r"take[\s\-]?home\s+(?:assignment|task|project|challenge)",
+    r"submit\s+(?:a\s+)?(?:github|git)\s+(?:repo|repository|link|pr|pull\s+request)",
+    r"open[\s\-]?source\s+(?:contribution|pr|pull\s+request)",
+    r"complete\s+(?:this|the)\s+(?:coding\s+)?(?:assignment|task)\s+(?:before|to)\s+apply",
+)
+
+
+def detect_required_task(jd_text: str) -> bool:
+    """Deterministically detect if a JD requires a take-home repo, assignment, or PR."""
+    return any(re.search(pat, jd_text, re.IGNORECASE) for pat in _TASK_PATTERNS)
 
 
 async def research_company_and_jd(state: ApplicationState, db: Database | None = None) -> dict[str, Any]:
@@ -80,9 +108,13 @@ async def research_company_and_jd(state: ApplicationState, db: Database | None =
         result = await llm.ainvoke(messages)
         span.record_llm_response(result["raw"], model=settings.llm_model)
         parsed: JDBriefOutput = result["parsed"]
+        brief = parsed.model_dump()
+        if detect_required_task(job["jd_text"]) and not brief.get("requires_task"):
+            brief["requires_task"] = True
+            brief["task_summary"] = brief.get("task_summary") or "Take-home / repo / PR task mentioned in JD."
 
     return {
-        "company_brief": parsed.model_dump(),
+        "company_brief": brief,
         "traces": [span.to_dict()],
     }
 
@@ -147,6 +179,7 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
     skills_lines = [line.replace("\n", " ").strip() for line in parsed.skills_categories]
     tailoring: TailoringResult = {
         "selected_project_ids": parsed.selected_project_ids,
+        "achievement_variant": parsed.achievement_variant,
         "selection_rationale": parsed.selection_rationale,
         "skills_tex_line": "\n".join(skills_lines),
         "tex_build_dir": str(settings.data_dir / "builds" / state["job"]["job_id"]),
@@ -200,6 +233,7 @@ async def compile_and_verify_node(
                 build_dir=build_dir,
                 selected_projects=selected_blocks,
                 skills_categories=skills_categories,
+                achievement_variant=tailoring.get("achievement_variant", "unvibecode"),
             )
             res = compile_and_verify(
                 build_dir=build_dir,
@@ -344,12 +378,16 @@ async def playwright_prefill_node(
 async def hitl_approval_gate(state: ApplicationState) -> dict[str, Any]:
     """Pause execution at a LangGraph interrupt() for 1-click human verification."""
     tailoring = state["tailoring"] or {}
+    brief = state.get("company_brief") or {}
     payload = {
         "thread_id": state["thread_id"],
         "company": state["job"]["company"],
         "title": state["job"]["title"],
         "apply_url": state["job"]["apply_url"],
+        "requires_task": bool(brief.get("requires_task", False)),
+        "task_summary": brief.get("task_summary"),
         "selected_project_ids": tailoring.get("selected_project_ids", []),
+        "achievement_variant": tailoring.get("achievement_variant", "unvibecode"),
         "skills_tex_line": tailoring.get("skills_tex_line", ""),
         "pdf_path": tailoring.get("pdf_path", ""),
         "guardrail_passed": tailoring.get("guardrail_passed", False),

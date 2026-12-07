@@ -2,6 +2,7 @@
 
 from job_applier.discovery.router import route_application_target
 from job_applier.discovery.sources import is_genuine_posting, is_relevant_role
+from job_applier.graph.nodes import detect_required_task
 
 
 def test_role_and_scam_filters() -> None:
@@ -50,3 +51,9 @@ def test_official_career_site_router() -> None:
     )
     assert r3.routing_type == "direct_email"
     assert r3.apply_url == "mailto:hiring@acme.ai"
+
+
+def test_detect_required_task() -> None:
+    assert detect_required_task("Please complete a take-home assignment and submit a GitHub repo.")
+    assert detect_required_task("Requires an open-source PR contribution before interview.")
+    assert not detect_required_task("Build distributed Python microservices with FastAPI.")

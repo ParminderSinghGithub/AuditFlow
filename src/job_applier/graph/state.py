@@ -23,6 +23,7 @@ class TailoringResult(TypedDict):
     """Output of resume tailoring and deterministic verification."""
 
     selected_project_ids: list[str]
+    achievement_variant: Literal["unvibecode", "jee_advanced"]
     selection_rationale: str
     skills_tex_line: str
     tex_build_dir: str
