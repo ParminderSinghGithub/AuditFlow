@@ -58,11 +58,12 @@ class TailorSelectionOutput(BaseModel):
     )
     selection_rationale: str = Field(description="Concise reason why these 3 projects fit the JD.")
     skills_categories: list[str] = Field(
-        min_length=3,
-        max_length=6,
+        min_length=5,
+        max_length=5,
         description=(
-            "List of 4-5 single-line LaTeX skill category lines matching the template format, e.g. "
-            r'"\textbf{Languages}{: Python, C++, SQL}"'
+            "Exactly 5 single-line LaTeX skill category lines, each with 7-10 verified skills "
+            "filling the full horizontal width cleanly, e.g. "
+            r'"\textbf{Languages}{: Python, C++, C, SQL, PL/pgSQL, TypeScript, JavaScript, HTML, CSS}"'
             ". Zero duplicates, zero generic filler, zero fabricated skills."
         ),
     )
@@ -156,11 +157,17 @@ async def tailor_resume(state: ApplicationState, db: Database | None = None) -> 
                     "You tailor a LaTeX resume with ZERO fabrication.\n"
                     "Rules:\n"
                     "1. Pick EXACTLY 3 project IDs from the provided catalog.\n"
-                    "2. Write 4-5 single-line skill categories in skills_categories, each formatted as "
-                    r'"\textbf{Category}{: Skill1, Skill2, ...}"'
-                    ".\n"
-                    "3. Zero duplicate skills across categories, zero generic soft-skill filler, zero fabricated skills.\n"
-                    "4. Every skill MUST be in the allowed whitelist."
+                    "2. Pick achievement_variant: 'unvibecode' (startups/AI/OSS) or 'jee_advanced' (MNC/enterprise).\n"
+                    "3. Write EXACTLY 5 single-line skill categories in skills_categories. Each line MUST contain "
+                    "7 to 10 verified skills from the whitelist so it fills the full horizontal width cleanly on 1 line.\n"
+                    "Example of the exact density and LaTeX syntax expected:\n"
+                    r"\textbf{Languages}{: Python, C++, C, SQL, PL/pgSQL, TypeScript, JavaScript, HTML, CSS}" "\n"
+                    r"\textbf{Backend \& APIs}{: FastAPI, Node.js, Express, Microservices, REST APIs, Webhooks, AsyncIO, JWT, Zod}" "\n"
+                    r"\textbf{Databases \& Caching}{: PostgreSQL, Redis, SQLAlchemy, Alembic, MySQL, PySpark, pandas, NumPy}" "\n"
+                    r"\textbf{Cloud, CI/CD \& Testing}{: Docker, Docker Compose, Kubernetes (AKS), GitHub Actions, Pytest, Linux, Git, Vercel}" "\n"
+                    r"\textbf{Frontend \& Applied AI}{: React, Tailwind CSS, LightGBM, PyTorch, scikit-learn, Google Gemini API, MCP, RAG}" "\n"
+                    "4. Zero duplicate skills across categories, zero generic soft-skill filler, zero fabricated skills.\n"
+                    "5. Every skill MUST be in the allowed whitelist."
                 )
             ),
             HumanMessage(

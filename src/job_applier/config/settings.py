@@ -48,7 +48,9 @@ class Settings(BaseSettings):
     master_latex_dir: Path = Field(default=Path("./data/master_latex"))
     saved_resumes_dir: Path = Field(default=Path("./data/resumes"))
     database_path: Path = Field(default=Path("./data/state.db"))
+    checkpoint_db_path: Path = Field(default=Path("./data/checkpoints.db"))
 
+    role_level: Literal["intern", "fulltime", "all"] = "intern"
     max_tailor_retries: int = 2
     daily_outreach_limit: int = 15
 

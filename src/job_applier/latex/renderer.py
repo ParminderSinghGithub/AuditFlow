@@ -48,8 +48,9 @@ BANNED_FILLER_SKILLS = {
 def validate_skills_block(
     skills_categories: list[str],
     whitelist: set[str] | None = None,
+    min_skills_per_line: int = 5,
 ) -> list[str]:
-    """Validate skills category lines: each line single-line, zero duplicates, zero filler, zero fabrication."""
+    """Validate skills category lines: each line single-line, dense enough, zero duplicates/filler/fabrication."""
     errors: list[str] = []
     if not skills_categories:
         return ["skills.tex has no skill category lines."]
@@ -74,6 +75,11 @@ def validate_skills_block(
         tokens = [tok.strip(" .:;{}|\\") for tok in re.split(r"[,|•;]", cleaned)]
         tokens = [t for t in tokens if t]
 
+        if len(tokens) < min_skills_per_line:
+            errors.append(
+                f"Skill category line {idx} has only {len(tokens)} skills; include at least {min_skills_per_line} verified skills to fill horizontal width."
+            )
+
         for tok in tokens:
             norm = tok.lower()
             if norm in seen:
@@ -91,7 +97,7 @@ def validate_skills_line(skills_line: str, whitelist: set[str] | None = None) ->
     """Backward-compatible single-line validator."""
     if "\n" in skills_line.strip() or "\r" in skills_line.strip():
         return ["skills.tex must be a single line (no newlines)."]
-    return validate_skills_block([skills_line], whitelist=whitelist)
+    return validate_skills_block([skills_line], whitelist=whitelist, min_skills_per_line=1)
 
 
 def render_skills_tex(skills_categories: list[str]) -> str:

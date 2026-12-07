@@ -8,6 +8,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from job_applier.config.settings import get_settings
 from job_applier.discovery.router import route_application_target
 from job_applier.discovery.sources import (
     DiscoveredJob,
@@ -39,17 +40,18 @@ class DiscoveryState(TypedDict):
 
 async def fetch_boards_node(state: DiscoveryState) -> dict[str, Any]:
     """Fetch open relevant roles concurrently across Greenhouse, Lever, and Ashby boards."""
+    role_level = get_settings().role_level
     tasks = []
     for board in state.get("boards", []):
         provider = board["provider"].lower()
         if provider == "greenhouse":
-            tasks.append(fetch_greenhouse_jobs(board["slug"], board["company"]))
+            tasks.append(fetch_greenhouse_jobs(board["slug"], board["company"], role_level=role_level))
         elif provider == "lever":
-            tasks.append(fetch_lever_jobs(board["slug"], board["company"]))
+            tasks.append(fetch_lever_jobs(board["slug"], board["company"], role_level=role_level))
         elif provider == "ashby":
-            tasks.append(fetch_ashby_jobs(board["slug"], board["company"]))
+            tasks.append(fetch_ashby_jobs(board["slug"], board["company"], role_level=role_level))
         elif provider == "interndoor":
-            tasks.append(fetch_interndoor_jobs())
+            tasks.append(fetch_interndoor_jobs(role_level=role_level))
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
     raw_jobs: list[dict[str, Any]] = []

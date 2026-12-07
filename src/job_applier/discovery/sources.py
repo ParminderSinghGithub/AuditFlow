@@ -51,10 +51,20 @@ class DiscoveredJob:
     jd_text: str
 
 
-def is_relevant_role(title: str) -> bool:
-    """Return True if the job title matches target AI/ML/SDE/Backend/Full-Stack roles."""
+_INTERN_KEYWORDS = ("intern", "internship", "co-op", "coop", "trainee", "apprentice")
+
+
+def is_relevant_role(title: str, role_level: str = "intern") -> bool:
+    """Return True if the job title matches target roles and requested level (intern/fulltime/all)."""
     lower = title.lower()
-    return any(kw in lower for kw in TARGET_ROLE_KEYWORDS)
+    matches_domain = any(kw in lower for kw in TARGET_ROLE_KEYWORDS)
+    if not matches_domain:
+        return False
+    if role_level == "intern":
+        return any(kw in lower for kw in _INTERN_KEYWORDS)
+    if role_level == "fulltime":
+        return not any(kw in lower for kw in _INTERN_KEYWORDS)
+    return True
 
 
 def is_genuine_posting(
@@ -75,7 +85,9 @@ def is_genuine_posting(
     return True, "ok"
 
 
-async def fetch_greenhouse_jobs(board_token: str, company_name: str) -> list[DiscoveredJob]:
+async def fetch_greenhouse_jobs(
+    board_token: str, company_name: str, role_level: str = "intern"
+) -> list[DiscoveredJob]:
     """Fetch open roles from a company's public Greenhouse JSON API."""
     url = f"https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs?content=true"
     async with httpx.AsyncClient(timeout=15) as client:
@@ -87,7 +99,7 @@ async def fetch_greenhouse_jobs(board_token: str, company_name: str) -> list[Dis
     jobs: list[DiscoveredJob] = []
     for item in data.get("jobs", []):
         title = item.get("title", "")
-        if not is_relevant_role(title):
+        if not is_relevant_role(title, role_level=role_level):
             continue
         loc = (item.get("location") or {}).get("name", "")
         jd = re.sub(r"<[^>]+>", " ", item.get("content") or "")
@@ -104,7 +116,9 @@ async def fetch_greenhouse_jobs(board_token: str, company_name: str) -> list[Dis
     return jobs
 
 
-async def fetch_lever_jobs(company_slug: str, company_name: str) -> list[DiscoveredJob]:
+async def fetch_lever_jobs(
+    company_slug: str, company_name: str, role_level: str = "intern"
+) -> list[DiscoveredJob]:
     """Fetch open roles from a company's public Lever JSON API."""
     url = f"https://api.lever.co/v0/postings/{company_slug}?mode=json"
     async with httpx.AsyncClient(timeout=15) as client:
@@ -116,7 +130,7 @@ async def fetch_lever_jobs(company_slug: str, company_name: str) -> list[Discove
     jobs: list[DiscoveredJob] = []
     for item in items:
         title = item.get("text", "")
-        if not is_relevant_role(title):
+        if not is_relevant_role(title, role_level=role_level):
             continue
         loc = (item.get("categories") or {}).get("location", "")
         jd = item.get("descriptionPlain", "") or ""
@@ -133,7 +147,9 @@ async def fetch_lever_jobs(company_slug: str, company_name: str) -> list[Discove
     return jobs
 
 
-async def fetch_ashby_jobs(board_name: str, company_name: str) -> list[DiscoveredJob]:
+async def fetch_ashby_jobs(
+    board_name: str, company_name: str, role_level: str = "intern"
+) -> list[DiscoveredJob]:
     """Fetch open roles from a company's public Ashby posting API."""
     url = f"https://api.ashbyhq.com/posting-api/job-board/{board_name}"
     async with httpx.AsyncClient(timeout=15) as client:
@@ -145,7 +161,7 @@ async def fetch_ashby_jobs(board_name: str, company_name: str) -> list[Discovere
     jobs: list[DiscoveredJob] = []
     for item in data.get("jobs", []):
         title = item.get("title", "")
-        if not is_relevant_role(title):
+        if not is_relevant_role(title, role_level=role_level):
             continue
         loc = item.get("location", "")
         jd = item.get("descriptionPlain", "") or ""
@@ -162,7 +178,9 @@ async def fetch_ashby_jobs(board_name: str, company_name: str) -> list[Discovere
     return jobs
 
 
-async def fetch_interndoor_jobs(base_url: str = "https://www.interndoor.in") -> list[DiscoveredJob]:
+async def fetch_interndoor_jobs(
+    base_url: str = "https://www.interndoor.in", role_level: str = "intern"
+) -> list[DiscoveredJob]:
     """Fetch curated job/internship listings from InternDoor for official-site routing."""
     async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
         try:
@@ -178,7 +196,7 @@ async def fetch_interndoor_jobs(base_url: str = "https://www.interndoor.in") -> 
     seen_urls: set[str] = set()
     for href, label in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, re.IGNORECASE | re.DOTALL):
         title = re.sub(r"<[^>]+>", " ", label).strip()
-        if not title or len(title) < 4 or not is_relevant_role(title):
+        if not title or len(title) < 4 or not is_relevant_role(title, role_level=role_level):
             continue
         full_url = href if href.startswith("http") else f"{base_url.rstrip('/')}/{href.lstrip('/')}"
         if full_url in seen_urls:

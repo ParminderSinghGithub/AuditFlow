@@ -6,9 +6,11 @@ from job_applier.graph.nodes import detect_required_task
 
 
 def test_role_and_scam_filters() -> None:
-    assert is_relevant_role("Applied AI Engineer")
-    assert is_relevant_role("Software Development Engineer - Backend")
-    assert not is_relevant_role("HR Business Partner")
+    assert is_relevant_role("Applied AI Engineer Intern", role_level="intern")
+    assert is_relevant_role("SDE Intern - Backend", role_level="intern")
+    assert not is_relevant_role("Applied AI Engineer", role_level="intern")
+    assert is_relevant_role("Applied AI Engineer", role_level="fulltime")
+    assert not is_relevant_role("HR Business Partner", role_level="all")
 
     # Rejects Internshala by default
     ok, _ = is_genuine_posting("ML Intern", "Build models", "https://internshala.com/job/1", "internshala")

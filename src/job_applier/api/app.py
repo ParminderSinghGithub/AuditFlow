@@ -20,7 +20,7 @@ from job_applier.memory.db import Database
 
 
 class StartApplicationRequest(BaseModel):
-    """Payload to start a Phase 1 tailoring + HITL review thread."""
+    """Payload to start a tailoring + HITL review thread."""
 
     company: str
     title: str
@@ -44,13 +44,13 @@ _saver_cm: Any = None
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize SQLite DB and AsyncSqliteSaver checkpointer on startup."""
+    """Initialize SQLite DB and separate AsyncSqliteSaver checkpointer DB on startup."""
     global _db, _graph, _saver_cm
     settings = get_settings()
     _db = Database(settings.database_path)
     await _db.init()
 
-    _saver_cm = AsyncSqliteSaver.from_conn_string(str(settings.database_path))
+    _saver_cm = AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db_path))
     checkpointer = await _saver_cm.__aenter__()
     _graph = build_application_graph(checkpointer=checkpointer, db=_db)
     try:
@@ -59,7 +59,7 @@ async def lifespan(app: FastAPI):
         await _saver_cm.__aexit__(None, None, None)
 
 
-app = FastAPI(title="Job Applier HITL Review", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Job Applier HITL Review", version="0.2.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -76,6 +76,17 @@ async def list_applications() -> list[dict[str, Any]]:
     for item in apps:
         item["trace_summary"] = await _db.get_thread_trace_summary(item["thread_id"])
     return apps
+
+
+@app.post("/applications/clear-evals")
+async def clear_eval_rows() -> dict[str, int]:
+    """Remove eval_* test rows from the queue so only real applications remain."""
+    assert _db is not None
+    with _db._connect() as conn:
+        cur = conn.execute("DELETE FROM applications WHERE thread_id LIKE 'eval_%'")
+        conn.execute("DELETE FROM jobs WHERE id LIKE 'eval_%'")
+        conn.commit()
+        return {"deleted": cur.rowcount}
 
 
 @app.post("/applications/start")
@@ -117,6 +128,7 @@ async def start_application(req: StartApplicationRequest) -> dict[str, Any]:
         "thread_id": thread_id,
         "app_id": app_id,
         "status": result.get("status"),
+        "company_brief": result.get("company_brief"),
         "tailoring": result.get("tailoring"),
     }
 
@@ -163,60 +175,212 @@ async def get_screenshot(thread_id: str):
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard() -> str:
-    """Minimal 1-click HITL review dashboard."""
+    """Modern split-pane 1-click HITL review workspace."""
     return """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Job Applier — 1-Click HITL Review</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Job Applier — HITL Review Workspace</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; background: #0f172a; color: #e2e8f0; }
-    .card { background: #1e293b; border-radius: 10px; padding: 1.25rem; margin-bottom: 1rem; border: 1px solid #334155; }
-    button { padding: 0.5rem 1rem; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; margin-right: 0.5rem; }
-    .approve { background: #10b981; color: #052e16; }
-    .reject { background: #ef4444; color: #fff; }
-    .edit { background: #f59e0b; color: #1c1917; }
-    code { background: #0f172a; padding: 0.2rem 0.4rem; border-radius: 4px; font-size: 0.85rem; }
-    a { color: #38bdf8; }
+    :root { --bg:#090d16; --panel:#111827; --card:#1a2234; --border:#2a364f; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --green:#10b981; --amber:#f59e0b; --red:#ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 0.75rem 1.25rem; background: var(--panel); border-bottom: 1px solid var(--border); }
+    header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 0.5rem; }
+    .badge { font-size: 0.7rem; padding: 0.2rem 0.5rem; border-radius: 999px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+    .b-wait { background: rgba(245,158,11,0.18); color: #fbbf24; }
+    .b-ok { background: rgba(16,185,129,0.18); color: #34d399; }
+    .b-rej { background: rgba(239,68,68,0.18); color: #f87171; }
+    .b-intern { background: rgba(56,189,248,0.18); color: #38bdf8; }
+    .layout { display: grid; grid-template-columns: 380px 1fr; flex: 1; min-height: 0; }
+    .sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+    .sidebar-top { padding: 0.85rem; border-bottom: 1px solid var(--border); display: flex; gap: 0.5rem; }
+    .queue { overflow-y: auto; padding: 0.75rem; flex: 1; }
+    .q-item { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; margin-bottom: 0.6rem; cursor: pointer; transition: border-color 0.15s; }
+    .q-item:hover, .q-item.active { border-color: var(--accent); }
+    .q-title { font-weight: 600; font-size: 0.92rem; margin-bottom: 0.2rem; }
+    .q-meta { font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; }
+    .main { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 1rem; overflow-y: auto; min-height: 0; }
+    .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; min-height: 0; }
+    .pdf-frame { width: 100%; flex: 1; min-height: 640px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+    button { border: none; border-radius: 6px; padding: 0.5rem 0.9rem; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
+    .btn-primary { background: var(--accent); color: #082f49; }
+    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    .btn-approve { background: var(--green); color: #052e16; }
+    .btn-edit { background: var(--amber); color: #1c1917; }
+    .btn-reject { background: var(--red); color: #fff; }
+    .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+    pre { background: var(--bg); border: 1px solid var(--border); padding: 0.75rem; border-radius: 6px; font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap; color: #cbd5e1; }
+    .pill { display: inline-block; background: var(--card); border: 1px solid var(--border); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.78rem; margin-right: 0.35rem; margin-bottom: 0.35rem; }
+    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; width: min(560px, 92vw); }
+    dialog::backdrop { background: rgba(0,0,0,0.65); }
+    input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.55rem; margin-top: 0.25rem; margin-bottom: 0.75rem; font-family: inherit; }
+    label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
   </style>
 </head>
 <body>
-  <h1>Job Applier — HITL Review Queue</h1>
-  <div id="queue">Loading...</div>
+  <header>
+    <h1>Job Applier <span class="badge b-intern">Intern Mode</span></h1>
+    <div style="display:flex; gap:0.5rem;">
+      <button class="btn-primary" onclick="document.getElementById('newModal').showModal()">+ Tailor New Internship</button>
+      <button class="btn-ghost" onclick="clearEvals()">Clear Eval Rows</button>
+      <button class="btn-ghost" onclick="load()">Refresh</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <span style="font-size:0.82rem; color:var(--muted);" id="countLabel">Loading queue...</span>
+      </div>
+      <div class="queue" id="queue"></div>
+    </aside>
+
+    <main class="main" id="detail">
+      <div class="pane" style="grid-column: 1 / -1; align-items: center; justify-content: center; color: var(--muted);">
+        Select an application on the left or click "+ Tailor New Internship" to begin.
+      </div>
+    </main>
+  </div>
+
+  <dialog id="newModal">
+    <h3 style="margin-top:0;">Tailor Resume for Internship</h3>
+    <label>Company</label><input id="fCompany" placeholder="e.g., Sarvam AI" />
+    <label>Role Title</label><input id="fTitle" placeholder="e.g., Applied AI Intern" />
+    <label>Official Apply URL (or mailto:)</label><input id="fUrl" placeholder="https://boards.greenhouse.io/..." />
+    <label>Routing Type</label>
+    <select id="fRoute">
+      <option value="official_ats">Official ATS / Career Site</option>
+      <option value="google_form">Google Form</option>
+      <option value="custom_form">Custom Form</option>
+      <option value="direct_email">Direct Email</option>
+    </select>
+    <label>Job Description</label><textarea id="fJd" rows="6" placeholder="Paste full JD text..."></textarea>
+    <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
+      <button class="btn-ghost" onclick="document.getElementById('newModal').close()">Cancel</button>
+      <button class="btn-primary" id="startBtn" onclick="startApp()">Run Tailoring Graph</button>
+    </div>
+  </dialog>
+
   <script>
+    let apps = [];
+    let selectedThread = null;
+
+    function badgeClass(dec) {
+      if (dec === 'approved') return 'b-ok';
+      if (dec === 'rejected') return 'b-rej';
+      return 'b-wait';
+    }
+
     async function load() {
       const res = await fetch('/applications');
-      const apps = await res.json();
-      const el = document.getElementById('queue');
-      if (!apps.length) { el.innerHTML = '<p>No applications in queue yet.</p>'; return; }
-      el.innerHTML = apps.map(a => `
-        <div class="card">
-          <h3>${a.company} — ${a.title}</h3>
-          <p><strong>Thread:</strong> <code>${a.thread_id}</code> | <strong>Decision:</strong> ${a.hitl_decision || 'awaiting_approval'}</p>
-          <p><strong>Projects:</strong> <code>${a.selected_projects_json || '[]'}</code></p>
-          <p><strong>Skills line:</strong> <code>${a.skills_tex || ''}</code></p>
-          <p><strong>Traces:</strong> ${a.trace_summary.node_calls || 0} calls | ${a.trace_summary.total_input_tokens || 0} in / ${a.trace_summary.total_output_tokens || 0} out | $${(a.trace_summary.total_cost_usd || 0).toFixed(5)} | ${a.trace_summary.total_latency_ms || 0} ms</p>
-          <p><a href="/applications/${a.thread_id}/pdf" target="_blank">Preview Compiled PDF</a> | <a href="${a.apply_url}" target="_blank">Official Apply URL</a></p>
-          <div>
-            <button class="approve" onclick="decide('${a.thread_id}', 'approved')">1-Click Approve</button>
-            <button class="edit" onclick="editReq('${a.thread_id}')">Request Edit</button>
-            <button class="reject" onclick="decide('${a.thread_id}', 'rejected')">Reject</button>
+      apps = await res.json();
+      document.getElementById('countLabel').textContent = `${apps.length} application(s) in queue`;
+      const q = document.getElementById('queue');
+      if (!apps.length) { q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">Queue is empty.</p>'; return; }
+      if (!selectedThread || !apps.some(a => a.thread_id === selectedThread)) selectedThread = apps[0].thread_id;
+      q.innerHTML = apps.map(a => `
+        <div class="q-item ${a.thread_id === selectedThread ? 'active' : ''}" onclick="selectApp('${a.thread_id}')">
+          <div class="q-title">${a.company} — ${a.title}</div>
+          <div class="q-meta">
+            <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision || 'awaiting_approval'}</span>
+            <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)} · ${a.trace_summary.total_latency_ms || 0}ms</span>
           </div>
         </div>
       `).join('');
+      renderDetail();
     }
+
+    function selectApp(tid) { selectedThread = tid; load(); }
+
+    function renderDetail() {
+      const a = apps.find(x => x.thread_id === selectedThread);
+      if (!a) return;
+      const projs = JSON.parse(a.selected_projects_json || '[]');
+      const answers = JSON.parse(a.form_answers_json || '{}');
+      document.getElementById('detail').innerHTML = `
+        <div class="pane">
+          <div style="display:flex; justify-content:space-between; align-items:start;">
+            <div>
+              <h2 style="margin:0 0 0.25rem 0; font-size:1.15rem;">${a.company} — ${a.title}</h2>
+              <div style="font-size:0.8rem; color:var(--muted);">Thread: <code>${a.thread_id}</code> · <a href="${a.apply_url}" target="_blank" style="color:var(--accent);">Open Apply Link</a></div>
+            </div>
+            <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision || 'awaiting_approval'}</span>
+          </div>
+
+          <h4 style="margin:1rem 0 0.4rem;">Selected 3 Projects</h4>
+          <div>${projs.map(p => `<span class="pill">${p}</span>`).join('')}</div>
+
+          <h4 style="margin:0.8rem 0 0.4rem;">Generated skills.tex</h4>
+          <pre>${a.skills_tex || ''}</pre>
+
+          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form Answers</h4>
+          <pre>${JSON.stringify(answers, null, 2)}</pre>
+
+          <h4 style="margin:0.8rem 0 0.4rem;">Telemetry</h4>
+          <div style="font-size:0.82rem; color:var(--muted);">
+            ${a.trace_summary.node_calls || 0} nodes · ${a.trace_summary.total_input_tokens || 0} in / ${a.trace_summary.total_output_tokens || 0} out · $${(a.trace_summary.total_cost_usd || 0).toFixed(5)} · ${a.trace_summary.total_latency_ms || 0} ms
+          </div>
+
+          <div class="actions">
+            <button class="btn-approve" onclick="decide('${a.thread_id}', 'approved')">1-Click Approve</button>
+            <button class="btn-edit" onclick="editReq('${a.thread_id}')">Request Edit</button>
+            <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Reject</button>
+          </div>
+        </div>
+        <div class="pane">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+            <strong style="font-size:0.9rem;">Compiled 1-Page Resume Preview</strong>
+            <a href="/applications/${a.thread_id}/pdf" target="_blank" style="color:var(--accent); font-size:0.8rem;">Open PDF in Tab</a>
+          </div>
+          <iframe class="pdf-frame" src="/applications/${a.thread_id}/pdf"></iframe>
+        </div>
+      `;
+    }
+
     async function decide(threadId, decision, feedback=null) {
       await fetch(`/applications/${threadId}/decision`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({decision, feedback})
       });
       load();
     }
+
     function editReq(threadId) {
       const fb = prompt('Enter tailoring feedback:');
       if (fb) decide(threadId, 'edit_requested', fb);
     }
+
+    async function clearEvals() {
+      await fetch('/applications/clear-evals', {method: 'POST'});
+      selectedThread = null;
+      load();
+    }
+
+    async function startApp() {
+      const btn = document.getElementById('startBtn');
+      btn.disabled = true; btn.textContent = 'Running...';
+      try {
+        const res = await fetch('/applications/start', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            company: document.getElementById('fCompany').value,
+            title: document.getElementById('fTitle').value,
+            apply_url: document.getElementById('fUrl').value,
+            routing_type: document.getElementById('fRoute').value,
+            jd_text: document.getElementById('fJd').value
+          })
+        });
+        const data = await res.json();
+        selectedThread = data.thread_id;
+        document.getElementById('newModal').close();
+        load();
+      } finally {
+        btn.disabled = false; btn.textContent = 'Run Tailoring Graph';
+      }
+    }
+
     load();
   </script>
 </body>
