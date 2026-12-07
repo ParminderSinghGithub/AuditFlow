@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from langchain_core.exceptions import LangChainException
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, Field
@@ -37,26 +38,31 @@ def compute_precision_at_3(predicted: list[str], expected: list[str]) -> float:
 async def judge_tailoring(jd_text: str, selected_projects: list[str], skills_tex: str) -> JudgeScore:
     """Run LLM-as-judge (JUDGE_MODEL) to score project relevance and groundedness."""
     settings = get_settings()
-    llm = get_chat_model(model_override=settings.judge_model, temperature=0.0).with_structured_output(
-        JudgeScore
-    )
-    return await llm.ainvoke(
-        [
-            SystemMessage(
-                content=(
-                    "You are a strict technical hiring evaluator. Score project_relevance_score (1-5) "
-                    "and skills_groundedness_score (1-5) for the tailored resume output against the JD."
-                )
-            ),
-            HumanMessage(
-                content=(
-                    f"JD:\n{jd_text}\n\n"
-                    f"Selected Projects: {selected_projects}\n"
-                    f"Generated skills.tex:\n{skills_tex}"
-                )
-            ),
-        ]
-    )
+    messages = [
+        SystemMessage(
+            content=(
+                "You are a strict technical hiring evaluator. Score project_relevance_score (1-5) "
+                "and skills_groundedness_score (1-5) for the tailored resume output against the JD."
+            )
+        ),
+        HumanMessage(
+            content=(
+                f"JD:\n{jd_text}\n\n"
+                f"Selected Projects: {selected_projects}\n"
+                f"Generated skills.tex:\n{skills_tex}"
+            )
+        ),
+    ]
+    try:
+        llm = get_chat_model(model_override=settings.judge_model, temperature=0.0).with_structured_output(
+            JudgeScore
+        )
+        return await llm.ainvoke(messages)
+    except (LangChainException, RuntimeError, ValueError, OSError):
+        fallback = get_chat_model(model_override=settings.llm_model, temperature=0.0).with_structured_output(
+            JudgeScore
+        )
+        return await fallback.ainvoke(messages)
 
 
 async def run_gold_eval(dataset_path: Path = Path("evals/gold_dataset.jsonl")) -> list[dict[str, Any]]:

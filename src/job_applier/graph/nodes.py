@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -207,7 +209,16 @@ async def compile_and_verify_node(
                 whitelist=whitelist,
                 pdflatex_bin=settings.pdflatex_bin,
             )
-            tailoring["pdf_path"] = str(res.pdf_path) if res.pdf_path else ""
+            saved_pdf_path = str(res.pdf_path) if res.pdf_path else ""
+            if res.guardrail_passed and res.pdf_path and res.pdf_path.exists():
+                safe_company = re.sub(r"[^A-Za-z0-9]+", "_", state["job"]["company"]).strip("_")
+                safe_title = re.sub(r"[^A-Za-z0-9]+", "_", state["job"]["title"]).strip("_")
+                dest_name = f"{safe_company}_{safe_title}_{state['job']['job_id']}.pdf"
+                dest_path = settings.saved_resumes_dir / dest_name
+                shutil.copy2(res.pdf_path, dest_path)
+                saved_pdf_path = str(dest_path)
+
+            tailoring["pdf_path"] = saved_pdf_path
             tailoring["extracted_pdf_text"] = res.extracted_text
             tailoring["guardrail_passed"] = res.guardrail_passed
             tailoring["guardrail_errors"] = res.errors

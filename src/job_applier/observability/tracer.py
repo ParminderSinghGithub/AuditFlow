@@ -12,6 +12,7 @@ from typing import Any
 # Approximate USD per 1M tokens (input, output) for local cost telemetry.
 _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-3.8-flash": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),

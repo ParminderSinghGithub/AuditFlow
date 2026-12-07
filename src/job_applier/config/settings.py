@@ -34,7 +34,7 @@ class Settings(BaseSettings):
 
     llm_provider: Literal["gemini", "openai", "anthropic"] = "gemini"
     llm_model: str = "gemini-2.5-flash"
-    judge_model: str = "gemini-2.5-pro"
+    judge_model: str = "gemini-3.8-flash"
 
     gemini_api_key: str = ""
     openai_api_key: str = ""
@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     pdflatex_bin: str = "pdflatex"
     data_dir: Path = Field(default=Path("./data"))
     master_latex_dir: Path = Field(default=Path("./data/master_latex"))
+    saved_resumes_dir: Path = Field(default=Path("./data/resumes"))
     database_path: Path = Field(default=Path("./data/state.db"))
 
     max_tailor_retries: int = 2
@@ -55,6 +56,7 @@ class Settings(BaseSettings):
         """Create required local runtime directories if missing."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.master_latex_dir.mkdir(parents=True, exist_ok=True)
+        self.saved_resumes_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "builds").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "screenshots").mkdir(parents=True, exist_ok=True)
         self.database_path.parent.mkdir(parents=True, exist_ok=True)

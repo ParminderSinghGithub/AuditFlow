@@ -160,3 +160,38 @@ async def fetch_ashby_jobs(board_name: str, company_name: str) -> list[Discovere
             )
         )
     return jobs
+
+
+async def fetch_interndoor_jobs(base_url: str = "https://www.interndoor.in") -> list[DiscoveredJob]:
+    """Fetch curated job/internship listings from InternDoor for official-site routing."""
+    async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+        try:
+            resp = await client.get(base_url)
+        except httpx.HTTPError:
+            return []
+        if resp.status_code != 200:
+            return []
+        html = resp.text
+
+    # Extract anchor links that point to job/internship postings
+    jobs: list[DiscoveredJob] = []
+    seen_urls: set[str] = set()
+    for href, label in re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, re.IGNORECASE | re.DOTALL):
+        title = re.sub(r"<[^>]+>", " ", label).strip()
+        if not title or len(title) < 4 or not is_relevant_role(title):
+            continue
+        full_url = href if href.startswith("http") else f"{base_url.rstrip('/')}/{href.lstrip('/')}"
+        if full_url in seen_urls:
+            continue
+        seen_urls.add(full_url)
+        jobs.append(
+            DiscoveredJob(
+                source="job_board",
+                company="InternDoor Listing",
+                title=title,
+                location="India / Remote",
+                raw_url=full_url,
+                jd_text=title,
+            )
+        )
+    return jobs

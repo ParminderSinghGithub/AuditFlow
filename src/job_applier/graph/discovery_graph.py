@@ -13,6 +13,7 @@ from job_applier.discovery.sources import (
     DiscoveredJob,
     fetch_ashby_jobs,
     fetch_greenhouse_jobs,
+    fetch_interndoor_jobs,
     fetch_lever_jobs,
     is_genuine_posting,
 )
@@ -47,6 +48,8 @@ async def fetch_boards_node(state: DiscoveryState) -> dict[str, Any]:
             tasks.append(fetch_lever_jobs(board["slug"], board["company"]))
         elif provider == "ashby":
             tasks.append(fetch_ashby_jobs(board["slug"], board["company"]))
+        elif provider == "interndoor":
+            tasks.append(fetch_interndoor_jobs())
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
     raw_jobs: list[dict[str, Any]] = []
