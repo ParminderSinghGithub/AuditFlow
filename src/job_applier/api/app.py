@@ -147,7 +147,7 @@ async def submit_decision(thread_id: str, req: DecisionRequest) -> dict[str, Any
 
 @app.get("/applications/{thread_id}/pdf")
 async def get_pdf(thread_id: str):
-    """Serve the compiled PDF for a given thread."""
+    """Download the compiled PDF for a given thread."""
     assert _db is not None
     apps = await _db.list_pending_applications()
     match = next((a for a in apps if a["thread_id"] == thread_id), None)
@@ -156,7 +156,31 @@ async def get_pdf(thread_id: str):
     pdf_path = Path(match["pdf_path"])
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF file missing on disk.")
-    return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=pdf_path.name,
+        content_disposition_type="attachment",
+    )
+
+
+@app.get("/applications/{thread_id}/eml")
+async def get_eml_draft(thread_id: str):
+    """Download the ready-to-send .eml draft (with tailored PDF attached) if present."""
+    assert _db is not None
+    apps = await _db.list_pending_applications()
+    match = next((a for a in apps if a["thread_id"] == thread_id), None)
+    if not match:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    eml_path = get_settings().data_dir / "drafts" / f"{match['job_id']}.eml"
+    if not eml_path.exists():
+        raise HTTPException(status_code=404, detail="No .eml draft for this application.")
+    return FileResponse(
+        eml_path,
+        media_type="message/rfc822",
+        filename=f"{match['company']}_{match['title']}.eml".replace(" ", "_"),
+        content_disposition_type="attachment",
+    )
 
 
 @app.get("/applications/{thread_id}/screenshot")
@@ -201,9 +225,13 @@ async def dashboard() -> str:
     .q-item:hover, .q-item.active { border-color: var(--accent); }
     .q-title { font-weight: 600; font-size: 0.92rem; margin-bottom: 0.2rem; }
     .q-meta { font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; }
-    .main { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; padding: 1rem; overflow-y: auto; min-height: 0; }
-    .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; min-height: 0; }
-    .pdf-frame { width: 100%; flex: 1; min-height: 640px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+    .main { padding: 1.25rem; overflow-y: auto; min-height: 0; }
+    .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; max-width: 860px; }
+    .handoff-bar { display: flex; gap: 0.6rem; flex-wrap: wrap; margin: 1rem 0; padding: 0.85rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; align-items: center; }
+    .btn-link { text-decoration: none; display: inline-flex; align-items: center; padding: 0.5rem 0.9rem; border-radius: 6px; font-weight: 600; font-size: 0.82rem; }
+    .qa-row { display: flex; justify-content: space-between; gap: 0.75rem; align-items: start; background: var(--bg); border: 1px solid var(--border); padding: 0.65rem 0.8rem; border-radius: 6px; margin-bottom: 0.5rem; }
+    .qa-key { font-size: 0.75rem; color: var(--accent); font-weight: 600; text-transform: uppercase; }
+    .qa-val { font-size: 0.85rem; color: #e2e8f0; margin-top: 0.2rem; white-space: pre-wrap; }
     button { border: none; border-radius: 6px; padding: 0.5rem 0.9rem; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
     .btn-primary { background: var(--accent); color: #082f49; }
     .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
@@ -294,29 +322,54 @@ async def dashboard() -> str:
 
     function selectApp(tid) { selectedThread = tid; load(); }
 
+    function copyText(text, btn) {
+      navigator.clipboard.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1200);
+    }
+
     function renderDetail() {
       const a = apps.find(x => x.thread_id === selectedThread);
       if (!a) return;
       const projs = JSON.parse(a.selected_projects_json || '[]');
       const answers = JSON.parse(a.form_answers_json || '{}');
+      const isEmail = a.routing_type === 'direct_email';
+      const statusLabel = a.hitl_decision === 'approved' ? 'submitted' : (a.hitl_decision || 'ready_for_handoff');
+      const answerHtml = Object.entries(answers).map(([k, v]) => `
+        <div class="qa-row">
+          <div><div class="qa-key">${k}</div><div class="qa-val">${String(v)}</div></div>
+          <button class="btn-ghost" onclick="copyText(${JSON.stringify(String(v))}, this)">Copy</button>
+        </div>
+      `).join('');
+
       document.getElementById('detail').innerHTML = `
         <div class="pane">
           <div style="display:flex; justify-content:space-between; align-items:start;">
             <div>
               <h2 style="margin:0 0 0.25rem 0; font-size:1.15rem;">${a.company} — ${a.title}</h2>
-              <div style="font-size:0.8rem; color:var(--muted);">Thread: <code>${a.thread_id}</code> · <a href="${a.apply_url}" target="_blank" style="color:var(--accent);">Open Apply Link</a></div>
+              <div style="font-size:0.8rem; color:var(--muted);">Routing: <code>${a.routing_type}</code> · Thread: <code>${a.thread_id}</code></div>
             </div>
-            <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision || 'awaiting_approval'}</span>
+            <span class="badge ${badgeClass(a.hitl_decision)}">${statusLabel}</span>
           </div>
 
-          <h4 style="margin:1rem 0 0.4rem;">Selected 3 Projects</h4>
+          <div class="handoff-bar">
+            <a class="btn-link btn-primary" href="/applications/${a.thread_id}/pdf" download>1. Download Tailored PDF</a>
+            ${isEmail
+              ? `<a class="btn-link btn-ghost" href="/applications/${a.thread_id}/eml" download>2. Download .eml Email Draft</a>
+                 <a class="btn-link btn-ghost" href="${a.apply_url}">Open Mail Client</a>`
+              : `<a class="btn-link btn-ghost" href="${a.apply_url}" target="_blank">2. Open Form &amp; Submit Yourself &rarr;</a>`
+            }
+          </div>
+
+          <h4 style="margin:0.75rem 0 0.4rem;">Selected 3 Projects</h4>
           <div>${projs.map(p => `<span class="pill">${p}</span>`).join('')}</div>
 
           <h4 style="margin:0.8rem 0 0.4rem;">Generated skills.tex</h4>
           <pre>${a.skills_tex || ''}</pre>
 
-          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form Answers</h4>
-          <pre>${JSON.stringify(answers, null, 2)}</pre>
+          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form / Email Answers (Click Copy)</h4>
+          ${answerHtml || '<p style="color:var(--muted);font-size:0.82rem;">No extra form answers drafted.</p>'}
 
           <h4 style="margin:0.8rem 0 0.4rem;">Telemetry</h4>
           <div style="font-size:0.82rem; color:var(--muted);">
@@ -324,17 +377,10 @@ async def dashboard() -> str:
           </div>
 
           <div class="actions">
-            <button class="btn-approve" onclick="decide('${a.thread_id}', 'approved')">1-Click Approve</button>
-            <button class="btn-edit" onclick="editReq('${a.thread_id}')">Request Edit</button>
-            <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Reject</button>
+            <button class="btn-approve" onclick="decide('${a.thread_id}', 'approved')">Mark Submitted</button>
+            <button class="btn-edit" onclick="editReq('${a.thread_id}')">Request Re-Tailor</button>
+            <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Skip / Archive</button>
           </div>
-        </div>
-        <div class="pane">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
-            <strong style="font-size:0.9rem;">Compiled 1-Page Resume Preview</strong>
-            <a href="/applications/${a.thread_id}/pdf" target="_blank" style="color:var(--accent); font-size:0.8rem;">Open PDF in Tab</a>
-          </div>
-          <iframe class="pdf-frame" src="/applications/${a.thread_id}/pdf"></iframe>
         </div>
       `;
     }

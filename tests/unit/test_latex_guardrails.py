@@ -71,9 +71,11 @@ def test_render_achievements_switch() -> None:
     assert "GATE 2026" in unvibe
     assert "UnvibeCode Engineering Challenge 2026" in unvibe
     assert "JEE Advanced 2022" not in unvibe
+    assert unvibe.index("UnvibeCode") < unvibe.index("GATE 2026")
 
     jee = render_achievements_tex("jee_advanced")
     assert "NASA Space Apps Challenge 2025" in jee
     assert "GATE 2026" in jee
     assert "JEE Advanced 2022" in jee
     assert "UnvibeCode Engineering Challenge 2026" not in jee
+    assert jee.index("JEE Advanced 2022") < jee.index("GATE 2026")

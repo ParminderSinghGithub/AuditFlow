@@ -5,6 +5,7 @@ from pathlib import Path
 
 from evals.run_evals import compute_precision_at_3
 from job_applier.memory.db import Database
+from job_applier.outreach.email_drafts import save_eml_draft
 from job_applier.outreach.referral_finder import (
     ReferralCandidate,
     prioritize_referral_candidates,
@@ -49,3 +50,14 @@ def test_daily_outreach_rate_limit(tmp_path: Path) -> None:
 def test_precision_at_3_metric() -> None:
     assert compute_precision_at_3(["a", "b", "c"], ["a", "c", "d"]) == 0.667
     assert compute_precision_at_3(["a", "b", "c"], ["a", "b", "c"]) == 1.0
+
+
+def test_save_eml_draft_with_pdf_attachment(tmp_path: Path) -> None:
+    pdf = tmp_path / "resume.pdf"
+    pdf.write_bytes(b"%PDF-1.4 dummy")
+    eml_path = tmp_path / "draft.eml"
+    save_eml_draft("hiring@acme.ai", "AI Intern Application", "Hello team", pdf, eml_path)
+    raw = eml_path.read_text(encoding="utf-8")
+    assert "X-Unsent: 1" in raw
+    assert "To: hiring@acme.ai" in raw
+    assert "resume.pdf" in raw

@@ -52,6 +52,7 @@ class PrefillResult(TypedDict):
     drafted_answers: dict[str, str]
     drafted_email_subject: str | None
     drafted_email_body: str | None
+    eml_draft_path: str | None
     screenshot_path: str | None
     note: str
 

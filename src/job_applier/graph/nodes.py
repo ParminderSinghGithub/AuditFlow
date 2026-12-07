@@ -22,6 +22,7 @@ from job_applier.latex.renderer import prepare_build_dir
 from job_applier.memory.db import Database
 from job_applier.memory.qa_store import QAMemoryStore
 from job_applier.observability.tracer import trace_node
+from job_applier.outreach.email_drafts import save_eml_draft
 
 
 class JDBriefOutput(BaseModel):
@@ -336,6 +337,7 @@ async def draft_answers_and_email(
         "drafted_answers": parsed.form_answers,
         "drafted_email_subject": parsed.email_subject,
         "drafted_email_body": parsed.email_body,
+        "eml_draft_path": None,
         "screenshot_path": None,
         "note": "Drafted grounded answers.",
     }
@@ -353,11 +355,17 @@ async def playwright_prefill_node(
     prefill = dict(state.get("prefill") or {})
 
     async with trace_node("playwright_prefill", state["thread_id"], db=db) as span:
+        pdf_path = Path(tailoring.get("pdf_path") or "")
         if job["routing_type"] == "direct_email":
+            to_addr = job["apply_url"].removeprefix("mailto:")
+            subj = prefill.get("drafted_email_subject") or f"Application for {job['title']} - {job['company']}"
+            body = prefill.get("drafted_email_body") or ""
+            eml_path = settings.data_dir / "drafts" / f"{job['job_id']}.eml"
+            save_eml_draft(to_addr, subj, body, pdf_path if pdf_path.exists() else None, eml_path)
             prefill["status"] = "manual_email"
-            prefill["note"] = "Direct email application; ready for 1-click approval."
+            prefill["eml_draft_path"] = str(eml_path)
+            prefill["note"] = "Saved .eml draft with tailored PDF attached; ready for you to send."
         else:
-            pdf_path = Path(tailoring.get("pdf_path") or "")
             screenshot_path = settings.data_dir / "screenshots" / f"{job['job_id']}.png"
             outcome = await prefill_application_form(
                 apply_url=job["apply_url"],
