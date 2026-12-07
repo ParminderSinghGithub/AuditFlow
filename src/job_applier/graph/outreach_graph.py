@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from functools import partial
 from operator import add
+from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -17,6 +19,7 @@ from job_applier.config.llm import get_chat_model
 from job_applier.config.settings import get_settings
 from job_applier.memory.db import Database
 from job_applier.observability.tracer import trace_node
+from job_applier.outreach.email_drafts import save_eml_draft
 from job_applier.outreach.referral_finder import (
     CompanySize,
     ReferralCandidate,
@@ -43,6 +46,7 @@ class OutreachState(TypedDict):
     company: str
     role_title: str
     apply_url: str
+    pdf_path: str | None
     company_size: CompanySize
     raw_candidates: list[dict[str, Any]]
     prioritized_contacts: list[dict[str, Any]]
@@ -128,6 +132,17 @@ async def draft_outreach_node(state: OutreachState, db: Database | None = None) 
             result = await llm.ainvoke(messages)
             span.record_llm_response(result["raw"], model=settings.llm_model)
             parsed: OutreachDraftOutput = result["parsed"]
+            safe_company = re.sub(r"[^A-Za-z0-9]+", "_", state["company"]).strip("_")
+            safe_name = re.sub(r"[^A-Za-z0-9]+", "_", contact["full_name"]).strip("_")
+            eml_path = settings.data_dir / "drafts" / "referrals" / f"{safe_company}_{safe_name}.eml"
+            pdf_file = Path(state["pdf_path"]) if state.get("pdf_path") else None
+            save_eml_draft(
+                to_email=contact.get("email") or "",
+                subject=parsed.cold_email_subject,
+                body=parsed.cold_email_body,
+                attachment_path=pdf_file,
+                out_path=eml_path,
+            )
             drafts.append(
                 {
                     "contact": contact,
@@ -135,6 +150,7 @@ async def draft_outreach_node(state: OutreachState, db: Database | None = None) 
                     "cold_email_body": parsed.cold_email_body,
                     "linkedin_connection_note": parsed.linkedin_connection_note[:300],
                     "linkedin_followup_dm": parsed.linkedin_followup_dm,
+                    "eml_draft_path": str(eml_path),
                 }
             )
         traces.append(span.to_dict())

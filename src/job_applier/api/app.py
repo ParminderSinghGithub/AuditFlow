@@ -197,53 +197,69 @@ async def get_screenshot(thread_id: str):
     return FileResponse(shot, media_type="image/png", filename=shot.name)
 
 
+@app.get("/referrals")
+async def list_referrals() -> list[dict[str, Any]]:
+    """List referral contacts and drafted outreach messages."""
+    assert _db is not None
+    with _db._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT m.id, m.channel, m.subject, m.body, m.status, m.created_at,
+                   c.company, c.full_name, c.role, c.is_rgipt_alumni, c.linkedin_url, c.email
+            FROM outreach_messages m
+            JOIN contacts c ON m.contact_id = c.id
+            ORDER BY m.created_at DESC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard() -> str:
-    """Modern split-pane 1-click HITL review workspace."""
+    """Simple, light-themed Draft-and-Handoff HITL workspace."""
     return """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Job Applier — HITL Review Workspace</title>
+  <title>Job Applier — Draft & Handoff</title>
   <style>
-    :root { --bg:#090d16; --panel:#111827; --card:#1a2234; --border:#2a364f; --text:#f1f5f9; --muted:#94a3b8; --accent:#38bdf8; --green:#10b981; --amber:#f59e0b; --red:#ef4444; }
+    :root { --bg:#f8fafc; --panel:#ffffff; --card:#f1f5f9; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --accent:#2563eb; --green:#059669; --amber:#d97706; --red:#dc2626; }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: Inter, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; }
     header { display: flex; align-items: center; justify-content: space-between; padding: 0.75rem 1.25rem; background: var(--panel); border-bottom: 1px solid var(--border); }
-    header h1 { font-size: 1.05rem; margin: 0; font-weight: 600; display: flex; align-items: center; gap: 0.5rem; }
-    .badge { font-size: 0.7rem; padding: 0.2rem 0.5rem; border-radius: 999px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
-    .b-wait { background: rgba(245,158,11,0.18); color: #fbbf24; }
-    .b-ok { background: rgba(16,185,129,0.18); color: #34d399; }
-    .b-rej { background: rgba(239,68,68,0.18); color: #f87171; }
-    .b-intern { background: rgba(56,189,248,0.18); color: #38bdf8; }
-    .layout { display: grid; grid-template-columns: 380px 1fr; flex: 1; min-height: 0; }
+    header h1 { font-size: 1rem; margin: 0; font-weight: 700; display: flex; align-items: center; gap: 0.5rem; }
+    .badge { font-size: 0.7rem; padding: 0.18rem 0.5rem; border-radius: 999px; font-weight: 600; text-transform: uppercase; }
+    .b-wait { background: #fef3c7; color: #92400e; }
+    .b-ok { background: #d1fae5; color: #065f46; }
+    .b-rej { background: #fee2e2; color: #991b1b; }
+    .b-intern { background: #dbeafe; color: #1e40af; }
+    .layout { display: grid; grid-template-columns: 340px 1fr; flex: 1; min-height: 0; }
     .sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
-    .sidebar-top { padding: 0.85rem; border-bottom: 1px solid var(--border); display: flex; gap: 0.5rem; }
+    .sidebar-top { padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); }
     .queue { overflow-y: auto; padding: 0.75rem; flex: 1; }
-    .q-item { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem; margin-bottom: 0.6rem; cursor: pointer; transition: border-color 0.15s; }
-    .q-item:hover, .q-item.active { border-color: var(--accent); }
-    .q-title { font-weight: 600; font-size: 0.92rem; margin-bottom: 0.2rem; }
-    .q-meta { font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; }
+    .q-item { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.7rem; margin-bottom: 0.5rem; cursor: pointer; }
+    .q-item:hover, .q-item.active { border-color: var(--accent); background: #eff6ff; }
+    .q-title { font-weight: 600; font-size: 0.9rem; }
+    .q-meta { font-size: 0.76rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-top: 0.35rem; }
     .main { padding: 1.25rem; overflow-y: auto; min-height: 0; }
-    .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; max-width: 860px; }
-    .handoff-bar { display: flex; gap: 0.6rem; flex-wrap: wrap; margin: 1rem 0; padding: 0.85rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; align-items: center; }
-    .btn-link { text-decoration: none; display: inline-flex; align-items: center; padding: 0.5rem 0.9rem; border-radius: 6px; font-weight: 600; font-size: 0.82rem; }
-    .qa-row { display: flex; justify-content: space-between; gap: 0.75rem; align-items: start; background: var(--bg); border: 1px solid var(--border); padding: 0.65rem 0.8rem; border-radius: 6px; margin-bottom: 0.5rem; }
-    .qa-key { font-size: 0.75rem; color: var(--accent); font-weight: 600; text-transform: uppercase; }
-    .qa-val { font-size: 0.85rem; color: #e2e8f0; margin-top: 0.2rem; white-space: pre-wrap; }
-    button { border: none; border-radius: 6px; padding: 0.5rem 0.9rem; font-weight: 600; font-size: 0.82rem; cursor: pointer; }
-    .btn-primary { background: var(--accent); color: #082f49; }
-    .btn-ghost { background: var(--card); color: var(--text); border: 1px solid var(--border); }
-    .btn-approve { background: var(--green); color: #052e16; }
-    .btn-edit { background: var(--amber); color: #1c1917; }
+    .pane { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; max-width: 820px; }
+    .handoff-bar { display: flex; gap: 0.6rem; flex-wrap: wrap; margin: 1rem 0; padding: 0.85rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+    .btn-link, button { border: none; border-radius: 6px; padding: 0.48rem 0.85rem; font-weight: 600; font-size: 0.82rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-ghost { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+    .btn-approve { background: var(--green); color: #fff; }
+    .btn-edit { background: var(--amber); color: #fff; }
     .btn-reject { background: var(--red); color: #fff; }
     .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
-    pre { background: var(--bg); border: 1px solid var(--border); padding: 0.75rem; border-radius: 6px; font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap; color: #cbd5e1; }
-    .pill { display: inline-block; background: var(--card); border: 1px solid var(--border); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.78rem; margin-right: 0.35rem; margin-bottom: 0.35rem; }
-    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; width: min(560px, 92vw); }
-    dialog::backdrop { background: rgba(0,0,0,0.65); }
-    input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.55rem; margin-top: 0.25rem; margin-bottom: 0.75rem; font-family: inherit; }
+    pre { background: var(--card); border: 1px solid var(--border); padding: 0.75rem; border-radius: 6px; font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap; color: var(--text); }
+    .pill { display: inline-block; background: var(--card); border: 1px solid var(--border); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.78rem; margin: 0 0.35rem 0.35rem 0; }
+    .qa-row { display: flex; justify-content: space-between; gap: 0.75rem; align-items: start; background: var(--card); border: 1px solid var(--border); padding: 0.6rem 0.75rem; border-radius: 6px; margin-bottom: 0.45rem; }
+    .qa-key { font-size: 0.72rem; color: var(--accent); font-weight: 700; text-transform: uppercase; }
+    .qa-val { font-size: 0.84rem; margin-top: 0.15rem; white-space: pre-wrap; }
+    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; width: min(540px, 92vw); }
+    dialog::backdrop { background: rgba(15,23,42,0.45); }
+    input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; margin: 0.2rem 0 0.7rem; font-family: inherit; }
     label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
   </style>
 </head>
@@ -251,7 +267,7 @@ async def dashboard() -> str:
   <header>
     <h1>Job Applier <span class="badge b-intern">Intern Mode</span></h1>
     <div style="display:flex; gap:0.5rem;">
-      <button class="btn-primary" onclick="document.getElementById('newModal').showModal()">+ Tailor New Internship</button>
+      <button class="btn-primary" onclick="document.getElementById('newModal').showModal()">+ Tailor Internship</button>
       <button class="btn-ghost" onclick="clearEvals()">Clear Eval Rows</button>
       <button class="btn-ghost" onclick="load()">Refresh</button>
     </div>
@@ -259,16 +275,11 @@ async def dashboard() -> str:
 
   <div class="layout">
     <aside class="sidebar">
-      <div class="sidebar-top">
-        <span style="font-size:0.82rem; color:var(--muted);" id="countLabel">Loading queue...</span>
-      </div>
+      <div class="sidebar-top" id="countLabel">Loading...</div>
       <div class="queue" id="queue"></div>
     </aside>
-
     <main class="main" id="detail">
-      <div class="pane" style="grid-column: 1 / -1; align-items: center; justify-content: center; color: var(--muted);">
-        Select an application on the left or click "+ Tailor New Internship" to begin.
-      </div>
+      <div class="pane" style="color:var(--muted);">Select an application on the left or click "+ Tailor Internship".</div>
     </main>
   </div>
 
@@ -287,7 +298,7 @@ async def dashboard() -> str:
     <label>Job Description</label><textarea id="fJd" rows="6" placeholder="Paste full JD text..."></textarea>
     <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
       <button class="btn-ghost" onclick="document.getElementById('newModal').close()">Cancel</button>
-      <button class="btn-primary" id="startBtn" onclick="startApp()">Run Tailoring Graph</button>
+      <button class="btn-primary" id="startBtn" onclick="startApp()">Tailor & Prepare Draft</button>
     </div>
   </dialog>
 
@@ -301,10 +312,17 @@ async def dashboard() -> str:
       return 'b-wait';
     }
 
+    function copyText(text, btn) {
+      navigator.clipboard.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1200);
+    }
+
     async function load() {
       const res = await fetch('/applications');
       apps = await res.json();
-      document.getElementById('countLabel').textContent = `${apps.length} application(s) in queue`;
+      document.getElementById('countLabel').textContent = `${apps.length} application(s)`;
       const q = document.getElementById('queue');
       if (!apps.length) { q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">Queue is empty.</p>'; return; }
       if (!selectedThread || !apps.some(a => a.thread_id === selectedThread)) selectedThread = apps[0].thread_id;
@@ -312,8 +330,8 @@ async def dashboard() -> str:
         <div class="q-item ${a.thread_id === selectedThread ? 'active' : ''}" onclick="selectApp('${a.thread_id}')">
           <div class="q-title">${a.company} — ${a.title}</div>
           <div class="q-meta">
-            <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision || 'awaiting_approval'}</span>
-            <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)} · ${a.trace_summary.total_latency_ms || 0}ms</span>
+            <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision === 'approved' ? 'submitted' : (a.hitl_decision || 'ready')}</span>
+            <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)}</span>
           </div>
         </div>
       `).join('');
@@ -321,13 +339,6 @@ async def dashboard() -> str:
     }
 
     function selectApp(tid) { selectedThread = tid; load(); }
-
-    function copyText(text, btn) {
-      navigator.clipboard.writeText(text);
-      const old = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(() => btn.textContent = old, 1200);
-    }
 
     function renderDetail() {
       const a = apps.find(x => x.thread_id === selectedThread);
@@ -347,7 +358,7 @@ async def dashboard() -> str:
         <div class="pane">
           <div style="display:flex; justify-content:space-between; align-items:start;">
             <div>
-              <h2 style="margin:0 0 0.25rem 0; font-size:1.15rem;">${a.company} — ${a.title}</h2>
+              <h2 style="margin:0 0 0.2rem 0; font-size:1.1rem;">${a.company} — ${a.title}</h2>
               <div style="font-size:0.8rem; color:var(--muted);">Routing: <code>${a.routing_type}</code> · Thread: <code>${a.thread_id}</code></div>
             </div>
             <span class="badge ${badgeClass(a.hitl_decision)}">${statusLabel}</span>
@@ -368,11 +379,10 @@ async def dashboard() -> str:
           <h4 style="margin:0.8rem 0 0.4rem;">Generated skills.tex</h4>
           <pre>${a.skills_tex || ''}</pre>
 
-          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form / Email Answers (Click Copy)</h4>
+          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form / Email Answers</h4>
           ${answerHtml || '<p style="color:var(--muted);font-size:0.82rem;">No extra form answers drafted.</p>'}
 
-          <h4 style="margin:0.8rem 0 0.4rem;">Telemetry</h4>
-          <div style="font-size:0.82rem; color:var(--muted);">
+          <div style="font-size:0.78rem; color:var(--muted); margin-top:0.75rem;">
             ${a.trace_summary.node_calls || 0} nodes · ${a.trace_summary.total_input_tokens || 0} in / ${a.trace_summary.total_output_tokens || 0} out · $${(a.trace_summary.total_cost_usd || 0).toFixed(5)} · ${a.trace_summary.total_latency_ms || 0} ms
           </div>
 
@@ -423,7 +433,7 @@ async def dashboard() -> str:
         document.getElementById('newModal').close();
         load();
       } finally {
-        btn.disabled = false; btn.textContent = 'Run Tailoring Graph';
+        btn.disabled = false; btn.textContent = 'Tailor & Prepare Draft';
       }
     }
 
