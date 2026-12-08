@@ -3,7 +3,8 @@
 **Autonomous Web & Policy Compliance Audit Agent** built with **LangGraph**, **LangChain**, **LangSmith**, **PostgreSQL + pgvector**, **Playwright**, **MCP**, and **Human-in-the-Loop (HITL) `interrupt()`** checkpointing.
 
 - **Live Demo (Railway Serverless):** https://auditflow-production-febcd3ad.up.railway.app
-- **Repository:** https://github.com/ParminderSinghGithub/AuditFlow
+
+![AuditFlow Demo](docs/demo.gif)
 
 ---
 
@@ -29,6 +30,31 @@ flowchart TD
 
 ---
 
+## Project Structure
+
+```text
+├── .github/workflows/ci.yml        # GitHub Actions CI (ruff + pytest)
+├── Dockerfile                      # Python 3.12 + libatomic1 + Playwright Chromium
+├── docker-compose.yml              # Local PostgreSQL + pgvector (pg16)
+├── railway.json                    # Railway serverless sleep & Dockerfile config
+├── pyproject.toml                  # Dependencies & auditflow CLI entrypoint
+├── evals/
+│   ├── gold_audit_cases.jsonl      # Gold-dataset compliance benchmark cases
+│   └── run_evals.py                # Control recall, guardrail & LLM-as-judge runner
+├── src/auditflow/
+│   ├── api/app.py                  # FastAPI HITL dashboard & REST API
+│   ├── collector/browser_audit.py  # Playwright + httpx evidence collector
+│   ├── config/{settings.py,llm.py} # Pydantic settings, OS keyring & LLM factory
+│   ├── graph/                      # LangGraph state, nodes, guardrails & workflow
+│   ├── mcp/server.py               # FastMCP stdio tool server
+│   ├── memory/store.py             # PostgreSQL+pgvector & SQLite+FTS5 store
+│   ├── observability/tracer.py     # Per-node token, cost & latency tracer
+│   └── cli.py                      # Typer CLI (init-db, serve, mcp, set-api-secret)
+└── tests/unit/test_auditflow.py    # Unit tests for store, parser, guardrails & evals
+```
+
+---
+
 ## Verified Benchmarks & Checks
 
 | Check | Scope | Observed Result |
@@ -38,6 +64,19 @@ flowchart TD
 | **Gold + LLM-as-Judge Evals** (`python -m evals.run_evals`) | `case_missing_headers_http_form` | `guardrail_passed: true`, Faithfulness `5/5`, Remediation `5/5`, Recall `0.333`, `$0.000216`, `5431 ms` |
 | **Gold + LLM-as-Judge Evals** (`python -m evals.run_evals`) | `case_secure_headers_privacy` | `guardrail_passed: true`, Faithfulness `5/5`, Remediation `5/5`, Recall `0.5`, `$0.000139`, `1816 ms` |
 | **Live E2E API Flow** (`https://example.com`) | `start` -> `decision(approved)` -> stateless `report` | `200 awaiting_signoff` -> `200 approved` -> `200` (`808` bytes Markdown) |
+
+---
+
+## API Endpoints
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/` | Light-themed HITL Compliance Audit dashboard |
+| `GET` | `/health` | Health check (`{"status": "ok"}`) |
+| `GET` | `/audits` | List audit runs with per-thread trace summaries |
+| `POST` | `/audits/start` | Run audit on `target_url` until `hitl_signoff_gate` |
+| `POST` | `/audits/{thread_id}/decision` | Resume paused thread (`approved`, `re_audit`, `rejected`) |
+| `GET` | `/audits/{thread_id}/report` | Download Markdown report (disk or DB fallback) |
 
 ---
 
@@ -62,19 +101,32 @@ uv run ruff check src tests evals
 uv run auditflow serve
 ```
 
-### Optional: PostgreSQL + `pgvector`
+### Environment Variables
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `LLM_PROVIDER` | `gemini` | LLM backend (`gemini`, `openai`, `anthropic`) |
+| `LLM_MODEL` | `gemini-2.5-flash` | Primary analysis model |
+| `JUDGE_MODEL` | `gemini-2.5-flash` | LLM-as-judge evaluation model |
+| `GEMINI_API_KEY` | — | Google Gemini API key (or via OS keyring) |
+| `LANGSMITH_TRACING` | `false` | Set `true` to send traces to LangSmith |
+| `LANGSMITH_API_KEY` | — | LangSmith API key |
+| `LANGSMITH_PROJECT` | `auditflow` | LangSmith project name |
+| `DATABASE_URL` | `""` | PostgreSQL+`pgvector` URL (empty uses SQLite) |
+| `MAX_VERIFY_RETRIES` | `2` | Max cyclic guardrail retry loops |
+| `PORT` | `8000` | Server port (injected automatically by Railway) |
+
+### Optional: PostgreSQL + `pgvector`, MCP Server & Evals
 ```bash
+# PostgreSQL + pgvector
 docker compose up -d
 # Set DATABASE_URL=postgresql://auditflow:auditflow_dev_password@localhost:5432/auditflow in .env
 uv run auditflow init-db
-```
 
-### Optional: MCP Server & Gold Evals
-```bash
-# Run FastMCP stdio tool server
+# FastMCP stdio tool server
 uv run auditflow mcp
 
-# Run gold-dataset + LLM-as-judge evaluation suite
+# Gold-dataset + LLM-as-judge evaluation suite
 uv run python -m evals.run_evals
 ```
 
