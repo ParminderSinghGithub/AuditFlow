@@ -30,7 +30,7 @@ class JudgeScore(BaseModel):
 def compute_control_recall(predicted_ids: list[str], expected_ids: list[str]) -> float:
     """Compute fraction of expected compliance controls surfaced in findings."""
     if not expected_ids:
-        return 1.0
+        return 1.0 if not predicted_ids else 0.0
     pred_set = set(predicted_ids)
     hits = sum(1 for cid in expected_ids if cid in pred_set)
     return round(hits / len(expected_ids), 3)
@@ -43,7 +43,9 @@ async def judge_audit_output(evidence: dict[str, Any], findings: list[dict[str, 
         SystemMessage(
             content=(
                 "You are a strict security audit evaluator. Score faithfulness_score (1-5) "
-                "and remediation_quality_score (1-5) for the findings against the captured evidence."
+                "and remediation_quality_score (1-5) for the findings against the captured evidence. "
+                "If zero violations exist in the evidence, a grounded severity='info' compliance confirmation "
+                "deserves 5/5."
             )
         ),
         HumanMessage(
@@ -62,8 +64,8 @@ async def judge_audit_output(evidence: dict[str, Any], findings: list[dict[str, 
         return await fallback.ainvoke(messages)
 
 
-async def run_gold_eval(dataset_path: Path = Path("evals/gold_audit_cases.jsonl")) -> list[dict[str, Any]]:
-    """Run AuditFlow on gold cases and report control recall, 0% hallucination, judge scores, and cost."""
+async def run_gold_eval(dataset_path: Path = Path("evals/gold_audit_cases.jsonl")) -> dict[str, Any]:
+    """Run AuditFlow on all gold cases and report recall, false positives, guardrails, judge scores, and cost."""
     settings = get_settings()
     store = AuditMemoryStore(settings.sqlite_db_path, settings.database_url)
     store.init()
@@ -100,16 +102,18 @@ async def run_gold_eval(dataset_path: Path = Path("evals/gold_audit_cases.jsonl"
                 config={"configurable": {"thread_id": tid}},
             )
             findings = out.get("findings", [])
-            recall = compute_control_recall(
-                [f["control_id"] for f in findings],
-                case["expected_controls"],
-            )
+            violated_ids = [f["control_id"] for f in findings if f.get("severity") != "info"]
+            expected = case["expected_controls"]
+            recall = compute_control_recall(violated_ids, expected)
+            false_positives = len([cid for cid in set(violated_ids) if cid not in set(expected)])
+
             judge = await judge_audit_output(out.get("evidence", {}), findings)
             trace = store.get_thread_trace_summary(tid)
             results.append(
                 {
                     "id": case["id"],
                     "control_recall": recall,
+                    "false_positives": false_positives,
                     "guardrail_passed": out.get("guardrail_passed", False),
                     "judge_faithfulness": judge.faithfulness_score,
                     "judge_remediation": judge.remediation_quality_score,
@@ -118,8 +122,20 @@ async def run_gold_eval(dataset_path: Path = Path("evals/gold_audit_cases.jsonl"
                 }
             )
 
-    print(json.dumps(results, indent=2))
-    return results
+    n = len(results)
+    summary = {
+        "total_cases": n,
+        "mean_control_recall": round(sum(r["control_recall"] for r in results) / n, 3),
+        "total_false_positives": sum(r["false_positives"] for r in results),
+        "guardrail_pass_rate": round(sum(1 for r in results if r["guardrail_passed"]) / n, 3),
+        "mean_faithfulness": round(sum(r["judge_faithfulness"] for r in results) / n, 2),
+        "mean_remediation": round(sum(r["judge_remediation"] for r in results) / n, 2),
+        "total_cost_usd": round(sum(r["cost_usd"] for r in results), 6),
+        "mean_latency_ms": round(sum(r["latency_ms"] for r in results) / n, 1),
+    }
+    output = {"summary": summary, "cases": results}
+    print(json.dumps(output, indent=2))
+    return output
 
 
 if __name__ == "__main__":

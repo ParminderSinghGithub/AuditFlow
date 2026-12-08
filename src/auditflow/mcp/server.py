@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from auditflow.config.settings import get_settings
 from auditflow.memory.store import AuditMemoryStore
 
-mcp = FastMCP("auditflow-tools")
+mcp = MCPServer("auditflow-tools")
 
 
 @mcp.tool()

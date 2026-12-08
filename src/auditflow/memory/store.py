@@ -231,7 +231,7 @@ class AuditMemoryStore:
                 cols = [d[0] for d in cur.description]
                 return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
 
-        tokens = re.findall(r"[A-Za-z0-9]+", query)
+        tokens = list(dict.fromkeys(re.findall(r"[A-Za-z0-9]+", query)))
         if not tokens:
             with self._sqlite() as conn:
                 return [
@@ -241,7 +241,7 @@ class AuditMemoryStore:
                         (limit,),
                     ).fetchall()
                 ]
-        fts_query = " OR ".join(tokens[:8])
+        fts_query = " OR ".join(tokens[:20])
         with self._sqlite() as conn:
             rows = conn.execute(
                 """

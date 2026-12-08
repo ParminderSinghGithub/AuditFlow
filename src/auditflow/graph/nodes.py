@@ -58,12 +58,16 @@ async def retrieve_controls_node(state: AuditState, store: AuditMemoryStore) -> 
     """Retrieve relevant compliance controls from pgvector / SQLite FTS5 memory."""
     async with trace_node("retrieve_controls", state["thread_id"], store=store) as span:
         ev = state["evidence"]
-        query = (
-            f"security headers {json.dumps(ev.get('security_headers', {}))} "
-            f"forms {len(ev.get('forms', []))} cookies {len(ev.get('cookies', []))} "
-            f"privacy {len(ev.get('privacy_links', []))} accessibility alt {ev.get('images_missing_alt', 0)}"
-        )
-        controls = store.search_controls(query, limit=5)
+        terms = ["headers"]
+        if str(ev.get("url", "")).startswith("http://") or ev.get("cookies"):
+            terms.extend(["cookies", "transport", "https"])
+        if ev.get("forms"):
+            terms.extend(["forms", "privacy", "consent"])
+        if ev.get("images_missing_alt", 0) > 0 or any(
+            f.get("unlabeled_inputs", 0) > 0 for f in ev.get("forms", [])
+        ):
+            terms.extend(["accessible", "labels", "alt"])
+        controls = store.search_controls(" ".join(terms), limit=8)
     return {"retrieved_controls": controls, "traces": [span.to_dict()]}
 
 
@@ -87,11 +91,21 @@ async def analyze_findings_node(state: AuditState, store: AuditMemoryStore | Non
         messages = [
             SystemMessage(
                 content=(
-                    "You are an autonomous security & compliance auditor.\n"
+                    "You are an autonomous security, privacy, and accessibility auditor.\n"
+                    "Systematically inspect ALL Retrieved Controls against Captured Evidence:\n"
+                    "- OWASP-A05-HEADERS: Flag (high/medium) if content-security-policy, strict-transport-security, "
+                    "x-content-type-options, or x-frame-options is 'MISSING'.\n"
+                    "- OWASP-A02-COOKIES: Flag (high/medium) if any cookie has secure=false or httpOnly=false, "
+                    "or if target url uses http:// instead of https://.\n"
+                    "- OWASP-A01-FORMS: Flag (high/medium) if any form submits over http:// or uses method GET "
+                    "for login/auth, or if a form collects sensitive data without HTTPS.\n"
+                    "- GDPR-01-PRIVACY: Flag (medium/low) if forms or cookies are present AND privacy_links is empty.\n"
+                    "- A11Y-01-SEMANTICS: Flag (low/medium) if images_missing_alt > 0 OR any form has unlabeled_inputs > 0.\n"
                     "Rules:\n"
-                    "1. Cite ONLY control_id values from the provided Retrieved Controls.\n"
-                    "2. In evidence_quote, copy verbatim header names/values or counts from Captured Evidence.\n"
-                    "3. Zero fabrication — never invent headers, URLs, or issues not present in the evidence."
+                    "1. Emit a separate finding for EVERY violated control above.\n"
+                    "2. If ZERO controls are violated, emit exactly 1 finding with severity='info' confirming compliance.\n"
+                    "3. Cite ONLY control_id values from Retrieved Controls, and copy verbatim keys/values/counts "
+                    "from Captured Evidence into evidence_quote. Zero fabrication."
                 )
             ),
             HumanMessage(
