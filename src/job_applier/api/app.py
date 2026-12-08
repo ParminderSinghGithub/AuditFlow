@@ -1,4 +1,4 @@
-"""FastAPI server for 1-click HITL resume & application review."""
+"""FastAPI server for Draft-and-Handoff HITL application & referral review."""
 
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from langgraph.types import Command
 from pydantic import BaseModel
 
 from job_applier.config.settings import get_settings
+from job_applier.discovery.sources import DEFAULT_DISCOVERY_BOARDS
 from job_applier.graph.application_graph import build_application_graph
+from job_applier.graph.discovery_graph import build_discovery_graph
 from job_applier.graph.state import ApplicationState
 from job_applier.memory.db import Database
 
@@ -31,7 +33,7 @@ class StartApplicationRequest(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    """1-click human decision payload to resume a paused LangGraph thread."""
+    """Human decision payload to resume a paused LangGraph thread."""
 
     decision: Literal["approved", "rejected", "edit_requested"]
     feedback: str | None = None
@@ -39,13 +41,14 @@ class DecisionRequest(BaseModel):
 
 _db: Database | None = None
 _graph: Any = None
+_discovery_graph: Any = None
 _saver_cm: Any = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize SQLite DB and separate AsyncSqliteSaver checkpointer DB on startup."""
-    global _db, _graph, _saver_cm
+    """Initialize SQLite DB, discovery graph, and AsyncSqliteSaver checkpointer on startup."""
+    global _db, _graph, _discovery_graph, _saver_cm
     settings = get_settings()
     _db = Database(settings.database_path)
     await _db.init()
@@ -53,13 +56,14 @@ async def lifespan(app: FastAPI):
     _saver_cm = AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db_path))
     checkpointer = await _saver_cm.__aenter__()
     _graph = build_application_graph(checkpointer=checkpointer, db=_db)
+    _discovery_graph = build_discovery_graph(db=_db)
     try:
         yield
     finally:
         await _saver_cm.__aexit__(None, None, None)
 
 
-app = FastAPI(title="Job Applier HITL Review", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Job Applier HITL", version="0.3.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -70,23 +74,48 @@ async def health() -> dict[str, str]:
 
 @app.get("/applications")
 async def list_applications() -> list[dict[str, Any]]:
-    """List all applications and their per-thread trace summaries."""
+    """List prepared internship applications."""
     assert _db is not None
-    apps = await _db.list_pending_applications()
-    for item in apps:
-        item["trace_summary"] = await _db.get_thread_trace_summary(item["thread_id"])
-    return apps
+    return await _db.list_pending_applications()
 
 
-@app.post("/applications/clear-evals")
-async def clear_eval_rows() -> dict[str, int]:
-    """Remove eval_* test rows from the queue so only real applications remain."""
-    assert _db is not None
-    with _db._connect() as conn:
-        cur = conn.execute("DELETE FROM applications WHERE thread_id LIKE 'eval_%'")
-        conn.execute("DELETE FROM jobs WHERE id LIKE 'eval_%'")
-        conn.commit()
-        return {"deleted": cur.rowcount}
+@app.post("/discovery/run")
+async def run_discovery(limit: int = 5) -> dict[str, Any]:
+    """Discover real internship openings across official ATS boards & InternDoor, and tailor up to `limit`."""
+    assert _db is not None and _graph is not None and _discovery_graph is not None
+    disc_out = await _discovery_graph.ainvoke(
+        {
+            "boards": DEFAULT_DISCOVERY_BOARDS,
+            "raw_jobs": [],
+            "accepted_jobs": [],
+            "rejected_reasons": [],
+        }
+    )
+    accepted = disc_out.get("accepted_jobs", [])
+    prepared = 0
+    for job in accepted[:limit]:
+        tid = f"thread_{uuid.uuid4().hex[:12]}"
+        initial_state: ApplicationState = {
+            "thread_id": tid,
+            "app_id": f"app_{uuid.uuid4().hex[:12]}",
+            "job": job,
+            "company_brief": {},
+            "tailoring": None,
+            "prefill": None,
+            "hitl_decision": None,
+            "hitl_feedback": None,
+            "traces": [],
+            "status": "new",
+        }
+        await _graph.ainvoke(initial_state, config={"configurable": {"thread_id": tid}})
+        prepared += 1
+
+    return {
+        "raw_found": len(disc_out.get("raw_jobs", [])),
+        "accepted_new": len(accepted),
+        "filtered_out": len(disc_out.get("rejected_reasons", [])),
+        "prepared_for_handoff": prepared,
+    }
 
 
 @app.post("/applications/start")
@@ -128,14 +157,13 @@ async def start_application(req: StartApplicationRequest) -> dict[str, Any]:
         "thread_id": thread_id,
         "app_id": app_id,
         "status": result.get("status"),
-        "company_brief": result.get("company_brief"),
         "tailoring": result.get("tailoring"),
     }
 
 
 @app.post("/applications/{thread_id}/decision")
 async def submit_decision(thread_id: str, req: DecisionRequest) -> dict[str, Any]:
-    """Resume a paused LangGraph thread with a 1-click human decision."""
+    """Resume a paused LangGraph thread with a human decision."""
     assert _graph is not None
     config = {"configurable": {"thread_id": thread_id}}
     result = await _graph.ainvoke(
@@ -183,20 +211,6 @@ async def get_eml_draft(thread_id: str):
     )
 
 
-@app.get("/applications/{thread_id}/screenshot")
-async def get_screenshot(thread_id: str):
-    """Serve the Playwright pre-fill screenshot for a given thread."""
-    assert _db is not None
-    apps = await _db.list_pending_applications()
-    match = next((a for a in apps if a["thread_id"] == thread_id), None)
-    if not match:
-        raise HTTPException(status_code=404, detail="Application not found.")
-    shot = get_settings().data_dir / "screenshots" / f"{match['job_id']}.png"
-    if not shot.exists():
-        raise HTTPException(status_code=404, detail="Screenshot not found.")
-    return FileResponse(shot, media_type="image/png", filename=shot.name)
-
-
 @app.get("/referrals")
 async def list_referrals() -> list[dict[str, Any]]:
     """List referral contacts and drafted outreach messages."""
@@ -216,7 +230,7 @@ async def list_referrals() -> list[dict[str, Any]]:
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard() -> str:
-    """Simple, light-themed Draft-and-Handoff HITL workspace."""
+    """Simple, light-themed Draft-and-Handoff workspace."""
     return """<!doctype html>
 <html lang="en">
 <head>
@@ -234,7 +248,7 @@ async def dashboard() -> str:
     .b-ok { background: #d1fae5; color: #065f46; }
     .b-rej { background: #fee2e2; color: #991b1b; }
     .b-intern { background: #dbeafe; color: #1e40af; }
-    .layout { display: grid; grid-template-columns: 340px 1fr; flex: 1; min-height: 0; }
+    .layout { display: grid; grid-template-columns: 330px 1fr; flex: 1; min-height: 0; }
     .sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
     .sidebar-top { padding: 0.75rem 1rem; border-bottom: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); }
     .queue { overflow-y: auto; padding: 0.75rem; flex: 1; }
@@ -251,24 +265,20 @@ async def dashboard() -> str:
     .btn-approve { background: var(--green); color: #fff; }
     .btn-edit { background: var(--amber); color: #fff; }
     .btn-reject { background: var(--red); color: #fff; }
-    .actions { display: flex; gap: 0.5rem; margin-top: 1rem; flex-wrap: wrap; }
+    .actions { display: flex; gap: 0.5rem; margin-top: 1.25rem; flex-wrap: wrap; }
     pre { background: var(--card); border: 1px solid var(--border); padding: 0.75rem; border-radius: 6px; font-size: 0.78rem; overflow-x: auto; white-space: pre-wrap; color: var(--text); }
     .pill { display: inline-block; background: var(--card); border: 1px solid var(--border); padding: 0.2rem 0.55rem; border-radius: 6px; font-size: 0.78rem; margin: 0 0.35rem 0.35rem 0; }
     .qa-row { display: flex; justify-content: space-between; gap: 0.75rem; align-items: start; background: var(--card); border: 1px solid var(--border); padding: 0.6rem 0.75rem; border-radius: 6px; margin-bottom: 0.45rem; }
     .qa-key { font-size: 0.72rem; color: var(--accent); font-weight: 700; text-transform: uppercase; }
     .qa-val { font-size: 0.84rem; margin-top: 0.15rem; white-space: pre-wrap; }
-    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; width: min(540px, 92vw); }
-    dialog::backdrop { background: rgba(15,23,42,0.45); }
-    input, textarea, select { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem; margin: 0.2rem 0 0.7rem; font-family: inherit; }
-    label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
-    <h1>Job Applier <span class="badge b-intern">Intern Mode</span></h1>
-    <div style="display:flex; gap:0.5rem;">
-      <button class="btn-primary" onclick="document.getElementById('newModal').showModal()">+ Tailor Internship</button>
-      <button class="btn-ghost" onclick="clearEvals()">Clear Eval Rows</button>
+    <h1>Job Applier <span class="badge b-intern">Internships Only</span></h1>
+    <div style="display:flex; gap:0.5rem; align-items:center;">
+      <span id="discStatus" style="font-size:0.8rem; color:var(--muted);"></span>
+      <button class="btn-primary" id="discBtn" onclick="runDiscovery()">Discover Internships</button>
       <button class="btn-ghost" onclick="load()">Refresh</button>
     </div>
   </header>
@@ -279,28 +289,9 @@ async def dashboard() -> str:
       <div class="queue" id="queue"></div>
     </aside>
     <main class="main" id="detail">
-      <div class="pane" style="color:var(--muted);">Select an application on the left or click "+ Tailor Internship".</div>
+      <div class="pane" style="color:var(--muted);">No internships queued yet. Click <strong>Discover Internships</strong> to fetch real openings and prepare tailored drafts.</div>
     </main>
   </div>
-
-  <dialog id="newModal">
-    <h3 style="margin-top:0;">Tailor Resume for Internship</h3>
-    <label>Company</label><input id="fCompany" placeholder="e.g., Sarvam AI" />
-    <label>Role Title</label><input id="fTitle" placeholder="e.g., Applied AI Intern" />
-    <label>Official Apply URL (or mailto:)</label><input id="fUrl" placeholder="https://boards.greenhouse.io/..." />
-    <label>Routing Type</label>
-    <select id="fRoute">
-      <option value="official_ats">Official ATS / Career Site</option>
-      <option value="google_form">Google Form</option>
-      <option value="custom_form">Custom Form</option>
-      <option value="direct_email">Direct Email</option>
-    </select>
-    <label>Job Description</label><textarea id="fJd" rows="6" placeholder="Paste full JD text..."></textarea>
-    <div style="display:flex; justify-content:flex-end; gap:0.5rem;">
-      <button class="btn-ghost" onclick="document.getElementById('newModal').close()">Cancel</button>
-      <button class="btn-primary" id="startBtn" onclick="startApp()">Tailor & Prepare Draft</button>
-    </div>
-  </dialog>
 
   <script>
     let apps = [];
@@ -322,16 +313,20 @@ async def dashboard() -> str:
     async function load() {
       const res = await fetch('/applications');
       apps = await res.json();
-      document.getElementById('countLabel').textContent = `${apps.length} application(s)`;
+      document.getElementById('countLabel').textContent = `${apps.length} internship(s) ready`;
       const q = document.getElementById('queue');
-      if (!apps.length) { q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">Queue is empty.</p>'; return; }
+      if (!apps.length) {
+        q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">No internships in queue yet.</p>';
+        document.getElementById('detail').innerHTML = '<div class="pane" style="color:var(--muted);">No internships queued yet. Click <strong>Discover Internships</strong> to fetch real openings and prepare tailored drafts.</div>';
+        return;
+      }
       if (!selectedThread || !apps.some(a => a.thread_id === selectedThread)) selectedThread = apps[0].thread_id;
       q.innerHTML = apps.map(a => `
         <div class="q-item ${a.thread_id === selectedThread ? 'active' : ''}" onclick="selectApp('${a.thread_id}')">
           <div class="q-title">${a.company} — ${a.title}</div>
           <div class="q-meta">
             <span class="badge ${badgeClass(a.hitl_decision)}">${a.hitl_decision === 'approved' ? 'submitted' : (a.hitl_decision || 'ready')}</span>
-            <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)}</span>
+            <span>${a.routing_type.replace('_', ' ')}</span>
           </div>
         </div>
       `).join('');
@@ -346,7 +341,7 @@ async def dashboard() -> str:
       const projs = JSON.parse(a.selected_projects_json || '[]');
       const answers = JSON.parse(a.form_answers_json || '{}');
       const isEmail = a.routing_type === 'direct_email';
-      const statusLabel = a.hitl_decision === 'approved' ? 'submitted' : (a.hitl_decision || 'ready_for_handoff');
+      const statusLabel = a.hitl_decision === 'approved' ? 'submitted' : (a.hitl_decision || 'ready');
       const answerHtml = Object.entries(answers).map(([k, v]) => `
         <div class="qa-row">
           <div><div class="qa-key">${k}</div><div class="qa-val">${String(v)}</div></div>
@@ -359,7 +354,7 @@ async def dashboard() -> str:
           <div style="display:flex; justify-content:space-between; align-items:start;">
             <div>
               <h2 style="margin:0 0 0.2rem 0; font-size:1.1rem;">${a.company} — ${a.title}</h2>
-              <div style="font-size:0.8rem; color:var(--muted);">Routing: <code>${a.routing_type}</code> · Thread: <code>${a.thread_id}</code></div>
+              <div style="font-size:0.8rem; color:var(--muted);">Application via <strong>${a.routing_type.replace('_', ' ')}</strong></div>
             </div>
             <span class="badge ${badgeClass(a.hitl_decision)}">${statusLabel}</span>
           </div>
@@ -369,27 +364,22 @@ async def dashboard() -> str:
             ${isEmail
               ? `<a class="btn-link btn-ghost" href="/applications/${a.thread_id}/eml" download>2. Download .eml Email Draft</a>
                  <a class="btn-link btn-ghost" href="${a.apply_url}">Open Mail Client</a>`
-              : `<a class="btn-link btn-ghost" href="${a.apply_url}" target="_blank">2. Open Form &amp; Submit Yourself &rarr;</a>`
+              : `<a class="btn-link btn-ghost" href="${a.apply_url}" target="_blank">2. Open Official Form &amp; Submit &rarr;</a>`
             }
           </div>
 
-          <h4 style="margin:0.75rem 0 0.4rem;">Selected 3 Projects</h4>
+          <h4 style="margin:0.75rem 0 0.4rem;">Selected Projects</h4>
           <div>${projs.map(p => `<span class="pill">${p}</span>`).join('')}</div>
 
-          <h4 style="margin:0.8rem 0 0.4rem;">Generated skills.tex</h4>
+          <h4 style="margin:0.8rem 0 0.4rem;">Tailored Technical Skills</h4>
           <pre>${a.skills_tex || ''}</pre>
 
-          <h4 style="margin:0.8rem 0 0.4rem;">Drafted Form / Email Answers</h4>
-          ${answerHtml || '<p style="color:var(--muted);font-size:0.82rem;">No extra form answers drafted.</p>'}
-
-          <div style="font-size:0.78rem; color:var(--muted); margin-top:0.75rem;">
-            ${a.trace_summary.node_calls || 0} nodes · ${a.trace_summary.total_input_tokens || 0} in / ${a.trace_summary.total_output_tokens || 0} out · $${(a.trace_summary.total_cost_usd || 0).toFixed(5)} · ${a.trace_summary.total_latency_ms || 0} ms
-          </div>
+          ${answerHtml ? `<h4 style="margin:0.8rem 0 0.4rem;">Drafted Answers</h4>${answerHtml}` : ''}
 
           <div class="actions">
             <button class="btn-approve" onclick="decide('${a.thread_id}', 'approved')">Mark Submitted</button>
             <button class="btn-edit" onclick="editReq('${a.thread_id}')">Request Re-Tailor</button>
-            <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Skip / Archive</button>
+            <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Skip</button>
           </div>
         </div>
       `;
@@ -408,32 +398,20 @@ async def dashboard() -> str:
       if (fb) decide(threadId, 'edit_requested', fb);
     }
 
-    async function clearEvals() {
-      await fetch('/applications/clear-evals', {method: 'POST'});
-      selectedThread = null;
-      load();
-    }
-
-    async function startApp() {
-      const btn = document.getElementById('startBtn');
-      btn.disabled = true; btn.textContent = 'Running...';
+    async function runDiscovery() {
+      const btn = document.getElementById('discBtn');
+      const st = document.getElementById('discStatus');
+      btn.disabled = true; btn.textContent = 'Discovering...';
+      st.textContent = 'Scanning ATS boards & InternDoor...';
       try {
-        const res = await fetch('/applications/start', {
-          method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({
-            company: document.getElementById('fCompany').value,
-            title: document.getElementById('fTitle').value,
-            apply_url: document.getElementById('fUrl').value,
-            routing_type: document.getElementById('fRoute').value,
-            jd_text: document.getElementById('fJd').value
-          })
-        });
-        const data = await res.json();
-        selectedThread = data.thread_id;
-        document.getElementById('newModal').close();
+        const res = await fetch('/discovery/run', {method: 'POST'});
+        const d = await res.json();
+        st.textContent = `Found ${d.accepted_new} new internship(s), tailored ${d.prepared_for_handoff}.`;
         load();
+      } catch (e) {
+        st.textContent = 'Discovery failed.';
       } finally {
-        btn.disabled = false; btn.textContent = 'Tailor & Prepare Draft';
+        btn.disabled = false; btn.textContent = 'Discover Internships';
       }
     }
 

@@ -38,6 +38,20 @@ SCAM_OR_LOW_SIGNAL_PATTERNS = (
     r"whatsapp\.com",
 )
 
+DEFAULT_DISCOVERY_BOARDS: list[dict[str, str]] = [
+    {"provider": "interndoor", "slug": "interndoor", "company": "InternDoor"},
+    {"provider": "greenhouse", "slug": "razorpay", "company": "Razorpay"},
+    {"provider": "greenhouse", "slug": "groww", "company": "Groww"},
+    {"provider": "greenhouse", "slug": "postman", "company": "Postman"},
+    {"provider": "greenhouse", "slug": "browserstack", "company": "BrowserStack"},
+    {"provider": "greenhouse", "slug": "anthropic", "company": "Anthropic"},
+    {"provider": "greenhouse", "slug": "scaleai", "company": "Scale AI"},
+    {"provider": "lever", "slug": "cred", "company": "CRED"},
+    {"provider": "lever", "slug": "meesho", "company": "Meesho"},
+    {"provider": "ashby", "slug": "perplexity", "company": "Perplexity"},
+    {"provider": "ashby", "slug": "sarvam", "company": "Sarvam AI"},
+]
+
 
 @dataclass(frozen=True)
 class DiscoveredJob:
