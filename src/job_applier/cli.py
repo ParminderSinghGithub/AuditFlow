@@ -43,6 +43,21 @@ def build_whitelist() -> None:
 
 
 @app.command()
+def linkedin_login() -> None:
+    """Open a persistent Chromium window to sign into LinkedIn + ContactOut once."""
+    from playwright.sync_api import sync_playwright
+
+    profile_dir = get_settings().data_dir / "browser_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    typer.echo("Opening Chromium. Sign into LinkedIn (and ContactOut), then close the browser window.")
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(user_data_dir=str(profile_dir), headless=False)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto("https://www.linkedin.com/login")
+        ctx.wait_for_event("close", timeout=0)
+
+
+@app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Launch the FastAPI 1-click HITL review server."""
     uvicorn.run("job_applier.api.app:app", host=host, port=port, reload=False)

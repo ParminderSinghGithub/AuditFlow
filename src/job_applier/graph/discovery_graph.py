@@ -12,10 +12,13 @@ from job_applier.config.settings import get_settings
 from job_applier.discovery.router import route_application_target
 from job_applier.discovery.sources import (
     DiscoveredJob,
+    fetch_arbeitnow_jobs,
     fetch_ashby_jobs,
     fetch_greenhouse_jobs,
+    fetch_himalayas_jobs,
     fetch_interndoor_jobs,
     fetch_lever_jobs,
+    fetch_remotive_jobs,
     is_genuine_posting,
 )
 from job_applier.memory.db import Database, compute_job_hash
@@ -52,6 +55,12 @@ async def fetch_boards_node(state: DiscoveryState) -> dict[str, Any]:
             tasks.append(fetch_ashby_jobs(board["slug"], board["company"], role_level=role_level))
         elif provider == "interndoor":
             tasks.append(fetch_interndoor_jobs(role_level=role_level))
+        elif provider == "himalayas":
+            tasks.append(fetch_himalayas_jobs(role_level=role_level))
+        elif provider == "remotive":
+            tasks.append(fetch_remotive_jobs(role_level=role_level))
+        elif provider == "arbeitnow":
+            tasks.append(fetch_arbeitnow_jobs(role_level=role_level))
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
     raw_jobs: list[dict[str, Any]] = []

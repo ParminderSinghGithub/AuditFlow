@@ -80,8 +80,8 @@ async def list_applications() -> list[dict[str, Any]]:
 
 
 @app.post("/discovery/run")
-async def run_discovery(limit: int = 5) -> dict[str, Any]:
-    """Discover real internship openings across official ATS boards & InternDoor, and tailor up to `limit`."""
+async def run_discovery(limit: int = 5, use_linkedin: bool = True) -> dict[str, Any]:
+    """Discover real internship openings (ATS + public APIs + LinkedIn) and tailor up to `limit`."""
     assert _db is not None and _graph is not None and _discovery_graph is not None
     disc_out = await _discovery_graph.ainvoke(
         {
@@ -91,14 +91,70 @@ async def run_discovery(limit: int = 5) -> dict[str, Any]:
             "rejected_reasons": [],
         }
     )
-    accepted = disc_out.get("accepted_jobs", [])
+
+    linkedin_note = ""
+    if use_linkedin:
+        from job_applier.browser.linkedin_jobs import fetch_linkedin_internships
+        from job_applier.discovery.router import route_application_target
+        from job_applier.discovery.sources import is_genuine_posting
+
+        li_status, li_jobs, linkedin_note = await fetch_linkedin_internships(
+            user_data_dir=get_settings().data_dir / "browser_profile",
+            limit=10,
+            headless=True,
+        )
+        if li_status == "ok":
+            for item in li_jobs:
+                ok, _ = is_genuine_posting(item.title, item.jd_text, item.raw_url, item.source)
+                if not ok:
+                    continue
+                routed = route_application_target(item.raw_url, item.jd_text)
+                await _db.upsert_job(
+                    {
+                        "job_id": uuid.uuid4().hex[:12],
+                        "source": item.source,
+                        "company": item.company,
+                        "title": item.title,
+                        "raw_url": item.raw_url,
+                        "apply_url": routed.apply_url,
+                        "routing_type": routed.routing_type,
+                        "jd_text": item.jd_text,
+                        "status": "new",
+                    }
+                )
+
+    # Pick any un-tailored jobs from SQLite (including previously discovered ones)
+    with _db._connect() as conn:
+        pending_rows = conn.execute(
+            """
+            SELECT j.*
+            FROM jobs j
+            LEFT JOIN applications a ON a.job_id = j.id
+            WHERE a.id IS NULL
+            ORDER BY j.discovered_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        to_prepare = [dict(r) for r in pending_rows]
+
     prepared = 0
-    for job in accepted[:limit]:
+    for row in to_prepare:
         tid = f"thread_{uuid.uuid4().hex[:12]}"
+        job_dict = {
+            "job_id": row["id"],
+            "source": row["source"],
+            "company": row["company"],
+            "title": row["title"],
+            "raw_url": row["raw_url"],
+            "apply_url": row["apply_url"],
+            "routing_type": row["routing_type"],
+            "jd_text": row["jd_text"],
+        }
         initial_state: ApplicationState = {
             "thread_id": tid,
             "app_id": f"app_{uuid.uuid4().hex[:12]}",
-            "job": job,
+            "job": job_dict,  # type: ignore[typeddict-item]
             "company_brief": {},
             "tailoring": None,
             "prefill": None,
@@ -112,9 +168,10 @@ async def run_discovery(limit: int = 5) -> dict[str, Any]:
 
     return {
         "raw_found": len(disc_out.get("raw_jobs", [])),
-        "accepted_new": len(accepted),
+        "accepted_new": len(disc_out.get("accepted_jobs", [])),
         "filtered_out": len(disc_out.get("rejected_reasons", [])),
         "prepared_for_handoff": prepared,
+        "linkedin_note": linkedin_note,
     }
 
 
