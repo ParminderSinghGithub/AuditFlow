@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS audits (
     hitl_decision TEXT,
     hitl_feedback TEXT,
     report_path TEXT,
+    report_md TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -122,6 +123,7 @@ CREATE TABLE IF NOT EXISTS audits (
     hitl_decision TEXT,
     hitl_feedback TEXT,
     report_path TEXT,
+    report_md TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE TABLE IF NOT EXISTS node_traces (
@@ -200,6 +202,9 @@ class AuditMemoryStore:
 
         with self._sqlite() as conn:
             conn.executescript(_SQLITE_SCHEMA)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(audits)").fetchall()}
+            if "report_md" not in cols:
+                conn.execute("ALTER TABLE audits ADD COLUMN report_md TEXT")
             for ctrl in DEFAULT_POLICY_CONTROLS:
                 conn.execute(
                     """
@@ -269,43 +274,45 @@ class AuditMemoryStore:
         hitl_decision: str | None = None,
         hitl_feedback: str | None = None,
         report_path: str | None = None,
+        report_md: str | None = None,
     ) -> None:
         """Persist or update an audit run."""
         findings_str = json.dumps(findings) if findings is not None else None
         if self.use_postgres:
-            with self._pg() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO audits (thread_id, target_url, status, findings_json, guardrail_passed, hitl_decision, hitl_feedback, report_path)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (thread_id) DO UPDATE SET
-                            status = EXCLUDED.status,
-                            findings_json = COALESCE(EXCLUDED.findings_json, audits.findings_json),
-                            guardrail_passed = EXCLUDED.guardrail_passed,
-                            hitl_decision = COALESCE(EXCLUDED.hitl_decision, audits.hitl_decision),
-                            hitl_feedback = COALESCE(EXCLUDED.hitl_feedback, audits.hitl_feedback),
-                            report_path = COALESCE(EXCLUDED.report_path, audits.report_path)
-                        """,
-                        (thread_id, target_url, status, findings_str, guardrail_passed, hitl_decision, hitl_feedback, report_path),
-                    )
+            with self._pg() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO audits (thread_id, target_url, status, findings_json, guardrail_passed, hitl_decision, hitl_feedback, report_path, report_md)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (thread_id) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        findings_json = COALESCE(EXCLUDED.findings_json, audits.findings_json),
+                        guardrail_passed = EXCLUDED.guardrail_passed,
+                        hitl_decision = COALESCE(EXCLUDED.hitl_decision, audits.hitl_decision),
+                        hitl_feedback = COALESCE(EXCLUDED.hitl_feedback, audits.hitl_feedback),
+                        report_path = COALESCE(EXCLUDED.report_path, audits.report_path),
+                        report_md = COALESCE(EXCLUDED.report_md, audits.report_md)
+                    """,
+                    (thread_id, target_url, status, findings_str, guardrail_passed, hitl_decision, hitl_feedback, report_path, report_md),
+                )
                 conn.commit()
             return
 
         with self._sqlite() as conn:
             conn.execute(
                 """
-                INSERT INTO audits (thread_id, target_url, status, findings_json, guardrail_passed, hitl_decision, hitl_feedback, report_path)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO audits (thread_id, target_url, status, findings_json, guardrail_passed, hitl_decision, hitl_feedback, report_path, report_md)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(thread_id) DO UPDATE SET
                     status = excluded.status,
                     findings_json = COALESCE(excluded.findings_json, audits.findings_json),
                     guardrail_passed = excluded.guardrail_passed,
                     hitl_decision = COALESCE(excluded.hitl_decision, audits.hitl_decision),
                     hitl_feedback = COALESCE(excluded.hitl_feedback, audits.hitl_feedback),
-                    report_path = COALESCE(excluded.report_path, audits.report_path)
+                    report_path = COALESCE(excluded.report_path, audits.report_path),
+                    report_md = COALESCE(excluded.report_md, audits.report_md)
                 """,
-                (thread_id, target_url, status, findings_str, int(guardrail_passed), hitl_decision, hitl_feedback, report_path),
+                (thread_id, target_url, status, findings_str, int(guardrail_passed), hitl_decision, hitl_feedback, report_path, report_md),
             )
 
     def list_audits(self) -> list[dict[str, Any]]:
@@ -356,6 +363,23 @@ class AuditMemoryStore:
 
     def get_thread_trace_summary(self, thread_id: str) -> dict[str, Any]:
         """Aggregate token usage, cost, and latency for a thread."""
+        if self.use_postgres:
+            with self._pg() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS node_calls,
+                           COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                           COALESCE(SUM(output_tokens), 0) AS total_output_tokens,
+                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                           COALESCE(SUM(latency_ms), 0) AS total_latency_ms
+                    FROM node_traces WHERE thread_id = %s
+                    """,
+                    (thread_id,),
+                )
+                cols = [d[0] for d in cur.description]
+                row = cur.fetchone()
+                return dict(zip(cols, row, strict=True)) if row else {}
+
         with self._sqlite() as conn:
             row = conn.execute(
                 """

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel
@@ -117,22 +117,34 @@ async def submit_decision(thread_id: str, req: DecisionRequest) -> dict[str, Any
 
 @app.get("/audits/{thread_id}/report")
 async def download_report(thread_id: str):
-    """Download the generated Markdown compliance report."""
+    """Download the generated Markdown compliance report (disk or DB fallback)."""
     assert _store is not None
     rows = _store.list_audits()
     match = next((r for r in rows if r["thread_id"] == thread_id), None)
-    if not match or not match.get("report_path"):
-        raise HTTPException(status_code=404, detail="Report not generated yet.")
-    path = Path(match["report_path"])
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Report file missing.")
-    return FileResponse(path, media_type="text/markdown", filename=path.name, content_disposition_type="attachment")
+    if not match:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if match.get("report_path"):
+        path = Path(match["report_path"])
+        if path.exists():
+            return FileResponse(
+                path,
+                media_type="text/markdown",
+                filename=path.name,
+                content_disposition_type="attachment",
+            )
+    if match.get("report_md"):
+        return Response(
+            content=match["report_md"],
+            media_type="text/markdown",
+            headers={"Content-Disposition": f'attachment; filename="{thread_id}.md"'},
+        )
+    raise HTTPException(status_code=404, detail="Report not generated yet.")
 
 
 @app.get("/", response_class=HTMLResponse)
 async def dashboard() -> str:
     """Clean, light-themed AuditFlow HITL workspace."""
-    return """<!doctype html>
+    return r"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -173,8 +185,9 @@ async def dashboard() -> str:
       <input id="targetUrl" placeholder="https://example.com" value="https://example.com" />
       <button class="btn-primary" id="runBtn" onclick="startAudit()">Run Audit</button>
     </div>
-    <button class="btn-ghost" onclick="load()">Refresh</button>
+    <button class="btn-ghost" id="refreshBtn" onclick="load(true)">Refresh</button>
   </header>
+  <div id="statusBar" style="display:none;padding:0.45rem 1.25rem;font-size:0.8rem;border-bottom:1px solid var(--border);background:#eff6ff;color:#1e40af;"></div>
 
   <div class="layout">
     <aside class="sidebar" id="queue"></aside>
@@ -187,21 +200,44 @@ async def dashboard() -> str:
     let audits = [];
     let selected = null;
 
-    async function load() {
-      audits = await (await fetch('/audits')).json();
-      const q = document.getElementById('queue');
-      if (!audits.length) { q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">No audits yet.</p>'; return; }
-      if (!selected || !audits.some(a => a.thread_id === selected)) selected = audits[0].thread_id;
-      q.innerHTML = audits.map(a => `
-        <div class="q-item ${a.thread_id === selected ? 'active' : ''}" onclick="selected='${a.thread_id}';load()">
-          <div style="font-weight:600;font-size:0.86rem;word-break:break-all;">${a.target_url}</div>
-          <div style="font-size:0.74rem;color:var(--muted);margin-top:0.3rem;display:flex;justify-content:space-between;">
-            <span class="badge ${a.status === 'approved' ? 'approved' : 'medium'}">${a.status}</span>
-            <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)}</span>
+    function showStatus(msg, isErr=false) {
+      const bar = document.getElementById('statusBar');
+      bar.style.display = 'block';
+      bar.style.background = isErr ? '#fee2e2' : '#eff6ff';
+      bar.style.color = isErr ? '#991b1b' : '#1e40af';
+      bar.textContent = msg;
+    }
+
+    async function load(manual=false) {
+      const btn = document.getElementById('refreshBtn');
+      if (manual) { btn.disabled = true; btn.textContent = 'Refreshing...'; }
+      try {
+        const res = await fetch('/audits', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        audits = await res.json();
+        const q = document.getElementById('queue');
+        if (!audits.length) {
+          q.innerHTML = '<p style="color:var(--muted);font-size:0.85rem;">No audits yet.</p>';
+          if (manual) showStatus('Queue refreshed (0 audits).');
+          return;
+        }
+        if (!selected || !audits.some(a => a.thread_id === selected)) selected = audits[0].thread_id;
+        q.innerHTML = audits.map(a => `
+          <div class="q-item ${a.thread_id === selected ? 'active' : ''}" onclick="selected='${a.thread_id}';load()">
+            <div style="font-weight:600;font-size:0.86rem;word-break:break-all;">${a.target_url}</div>
+            <div style="font-size:0.74rem;color:var(--muted);margin-top:0.3rem;display:flex;justify-content:space-between;">
+              <span class="badge ${a.status === 'approved' ? 'approved' : 'medium'}">${a.status}</span>
+              <span>$${(a.trace_summary.total_cost_usd || 0).toFixed(4)}</span>
+            </div>
           </div>
-        </div>
-      `).join('');
-      renderDetail();
+        `).join('');
+        renderDetail();
+        if (manual) showStatus(`Refreshed ${audits.length} audit(s).`);
+      } catch (err) {
+        showStatus(`Failed to load audits: ${err.message}`, true);
+      } finally {
+        if (manual) { btn.disabled = false; btn.textContent = 'Refresh'; }
+      }
     }
 
     function renderDetail() {
@@ -234,7 +270,7 @@ async def dashboard() -> str:
             <button class="btn-approve" onclick="decide('${a.thread_id}', 'approved')">Approve &amp; Export Report</button>
             <button class="btn-edit" onclick="reAudit('${a.thread_id}')">Request Re-Audit</button>
             <button class="btn-reject" onclick="decide('${a.thread_id}', 'rejected')">Reject</button>
-            ${a.report_path ? `<a class="btn-link btn-ghost" href="/audits/${a.thread_id}/report" download>Download Markdown Report</a>` : ''}
+            ${(a.report_path || a.report_md) ? `<a class="btn-link btn-ghost" href="/audits/${a.thread_id}/report" download>Download Markdown Report</a>` : ''}
           </div>
         </div>
       `;
@@ -242,26 +278,44 @@ async def dashboard() -> str:
 
     async function startAudit() {
       const btn = document.getElementById('runBtn');
+      let url = document.getElementById('targetUrl').value.trim();
+      if (!url) { showStatus('Please enter a target URL.', true); return; }
+      if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      document.getElementById('targetUrl').value = url;
+
       btn.disabled = true; btn.textContent = 'Auditing...';
+      showStatus(`Running compliance audit on ${url}...`);
       try {
         const res = await fetch('/audits/start', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({target_url: document.getElementById('targetUrl').value})
+          body: JSON.stringify({target_url: url})
         });
         const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
         selected = d.thread_id;
-        load();
+        showStatus(`Audit complete (${d.status}). Review findings and sign off.`);
+        await load();
+      } catch (err) {
+        showStatus(`Audit failed: ${err.message}`, true);
       } finally {
         btn.disabled = false; btn.textContent = 'Run Audit';
       }
     }
 
     async function decide(tid, decision, feedback=null) {
-      await fetch(`/audits/${tid}/decision`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({decision, feedback})
-      });
-      load();
+      showStatus(`Submitting decision (${decision})...`);
+      try {
+        const res = await fetch(`/audits/${tid}/decision`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({decision, feedback})
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+        showStatus(`Decision saved: ${d.status}.`);
+        await load();
+      } catch (err) {
+        showStatus(`Decision failed: ${err.message}`, true);
+      }
     }
 
     function reAudit(tid) {

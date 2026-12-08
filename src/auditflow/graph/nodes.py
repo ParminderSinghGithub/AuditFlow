@@ -184,8 +184,9 @@ async def generate_report_node(state: AuditState, store: AuditMemoryStore | None
                 "",
             ]
         )
+    report_md = "\n".join(lines)
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report_path.write_text("\n".join(lines), encoding="utf-8")
+    report_path.write_text(report_md, encoding="utf-8")
 
     if store is not None:
         store.upsert_audit(
@@ -197,6 +198,7 @@ async def generate_report_node(state: AuditState, store: AuditMemoryStore | None
             hitl_decision=decision,
             hitl_feedback=state.get("hitl_feedback"),
             report_path=str(report_path),
+            report_md=report_md,
         )
 
     return {"status": final_status, "report_path": str(report_path)}
